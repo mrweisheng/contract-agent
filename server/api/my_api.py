@@ -17,7 +17,7 @@
 """
 from fastapi import APIRouter, Depends, HTTPException
 
-from . import sample_api, store, open_api
+from . import materials_api, sample_api, store, open_api
 from .users_api import _current_user
 
 router = APIRouter()
@@ -55,13 +55,16 @@ def my_contracts(user: dict = Depends(_current_user), limit: int = 100):
     """
     limit = max(1, min(int(limit), 200))
     if sample_api.is_admin(user):
-        total, rows = store.contracts_query(date_from=open_api.VISIBLE_FROM, limit=limit)
+        # 管理员只看「已同步给管理员」的在线合同（2026-11-28）；未同步＝线下合同不进小程序
+        total, rows = store.contracts_query(date_from=open_api.VISIBLE_FROM, limit=limit,
+                                            only_synced=True)
     else:
         try:
             sample_api.ensure_sample(user["id"])
         except Exception as ex:   # 示例生成失败不拖垮列表；模板/磁盘问题留日志
             print("[sample] 示例合同生成失败:", ex)
         total, rows = store.contracts_by_user(user["id"], limit)
+    doc_stats = materials_api.doc_status_bulk([r["no"] for r in rows])
     return {"total": total, "items": [{
         "no": r["no"],
         "type": r["type"], "type_label": _label(r["type"]),
@@ -73,6 +76,8 @@ def my_contracts(user: dict = Depends(_current_user), limit: int = 100):
         "signed": bool(r.get("signed_path")),
         "signed_at": r.get("signed_at") or "",
         "bound_at": r.get("bound_at") or "",
+        # 办理资料状态（none/draft/reviewing/correction/done），小程序列表/详情的状态条用
+        "doc_status": doc_stats.get(r["no"], "none"),
     } for r in rows]}
 
 

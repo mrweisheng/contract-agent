@@ -44,6 +44,7 @@ NO = "20261123001"
 FN = "20261123陈大文卖车.docx"
 build_contract("car", dict(form), payment, NO, os.path.join(TMP, FN))
 store.confirm_no(NO, "car", "陈大文", "default", "HKD", FN, "ok")   # created_at=现在，落在可见范围内
+store.sync_to_admin(NO)   # 2026-11-28：未同步合同对小程序/对外按「不存在」处理；本测试模拟存量可见单
 
 def mkuser(openid, phone, nickname):
     u = store.user_upsert_by_openid(openid, "")
@@ -127,6 +128,7 @@ for who, label in ((A, "本人"), (B, "他人")):
 NO2, FN2 = "20261123002", "20261123陈大文卖车-2.docx"
 build_contract("car", dict(form), payment, NO2, os.path.join(TMP, FN2))
 store.confirm_no(NO2, "car", "陈大文", "default", "HKD", FN2, "ok")
+store.sync_to_admin(NO2)   # 2026-11-28：模拟存量可见单
 my_api.my_sign(NO2, back(SIG), A)
 check(my_api.my_contracts(A)["total"] == 3 and my_api.my_contracts(B)["total"] == 1,
       "同一用户可绑多份合同（A=正式2+示例1，B=仅示例1）")

@@ -23,6 +23,7 @@ from llm import client as llm
 from llm.prompts import (extract_messages, parse_payment_messages, review_messages,
                          build_summary, settlement_struct_messages)
 from api import store
+from api import materials_api
 from settlement import service as settlement_svc
 from settlement import compute as settlement_compute
 
@@ -533,6 +534,8 @@ def list_contracts(date_from: str = "", date_to: str = "", client: str = "",
             raise HTTPException(422, f"{name} 须为 YYYY-MM-DD")
     total, rows = store.contracts_query(date_from.strip(), date_to.strip(),
                                         client.strip(), type.strip(), limit)
+    # 办理资料状态批量推导（2026-11-28），避免每行一次查询
+    doc_stats = materials_api.doc_status_bulk([r["no"] for r in rows])
     items = []
     for r in rows:
         try:
@@ -547,6 +550,10 @@ def list_contracts(date_from: str = "", date_to: str = "", client: str = "",
             "amount": _contract_amount(r),
             "created_at": r["created_at"] or "",
             "review_status": r.get("review_status") or "",
+            # 在线/线下（2026-11-28）：unsynced=线下合同，synced=已进小程序管理员端
+            "admin_sync_status": r.get("admin_sync_status") or "unsynced",
+            "admin_synced_at": r.get("admin_synced_at") or "",
+            "doc_status": doc_stats.get(r["no"], "none"),
             "signed": bool(r.get("signed_path")), "signed_at": r.get("signed_at") or "",
             "signer_nickname": r.get("signer_nickname") or "",
             "signer_phone": r.get("signer_phone") or "",

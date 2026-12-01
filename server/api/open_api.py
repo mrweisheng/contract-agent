@@ -35,21 +35,28 @@ router = APIRouter(prefix="/api/open", dependencies=[Depends(_guard)])
 
 # 对外可见起始日（含当天）：只对外提供 2026-11-22 及以后生成的合同。
 # 历史单不对外——对外接口的 key 是全局共享的，收敛可见范围即收敛客户隐私暴露面。
-# 要放开更早历史，只改这一处；比较取 created_at 的 YYYY-MM-DD 部分。
-VISIBLE_FROM = "2026-11-22"
+# 要放开更早历史，只改 store.VISIBLE_FROM 这一处；比较取 created_at 的 YYYY-MM-DD 部分。
+# （2026-11-28 迁到 store：首次加 admin_sync_status 的存量迁移要引用同一日期）
+VISIBLE_FROM = store.VISIBLE_FROM
 
 
 def _visible(rec: dict) -> bool:
     return (rec.get("created_at") or "")[:10] >= VISIBLE_FROM
 
 
-def _gen(no: str, allow_sample: bool = False) -> dict:
+def _gen(no: str, allow_sample: bool = False, require_synced: bool = True) -> dict:
     rec = store.get_gen(no)
     # 早于可见起始日一律按「不存在」处理：不暴露历史单是否存在（编号可按日期枚举）
     if not rec or rec.get("status") != "ok" or not _visible(rec):
         raise HTTPException(404, "合同不存在")
     # 示例合同只走登录用户自己的 /api/users/me/*，对外接口与工作台一律不可见
     if rec.get("is_sample") and not allow_sample:
+        raise HTTPException(404, "合同不存在")
+    # 未同步＝线下合同（2026-11-28）：对外/小程序统一按「不存在」处理，不暴露编号是否存在。
+    # 工作台内部接口（/api/download/{no}、资料管理、同步）自行取数，不受此限；
+    # 历史存量已由首次加列的迁移补标 synced，正常不会命中这里。
+    if require_synced and not rec.get("is_sample") \
+            and (rec.get("admin_sync_status") or "synced") != "synced":
         raise HTTPException(404, "合同不存在")
     return rec
 
@@ -228,17 +235,21 @@ def _decode_sig(image: str) -> bytes:
 
 @router.get("/contracts")
 def list_contracts(client: str | None = None, type: str | None = None, limit: int = 50):
-    # 只列可见范围内的 ok 单（SQL 层按 created_at 日期过滤），按生成时间倒序
+    # 只列「已同步给管理员」且可见范围内的 ok 单（2026-11-28 起未同步＝线下合同，不进小程序），
+    # SQL 层过滤，按生成时间倒序
     total, rows = store.contracts_query(
         date_from=VISIBLE_FROM,
         client=(client or "").strip(),
         type_key=(type or "").strip(),
         limit=max(1, min(limit, 200)),
+        only_synced=True,
     )
     return {"total": total, "items": [{
         "no": r["no"], "type": r["type"], "client": r["client"], "mode": r["mode"],
         "currency": r["currency"], "filename": r["filename"], "created_at": r["created_at"],
         "review_status": r.get("review_status") or "",
+        "admin_sync_status": r.get("admin_sync_status") or "synced",
+        "admin_synced_at": r.get("admin_synced_at") or "",
         "signed": bool(r.get("signed_path")), "signed_at": r.get("signed_at") or "",
     } for r in rows]}
 
@@ -251,12 +262,17 @@ def _contract_detail(no: str, allow_sample: bool = False):
         type_label = get_type(rec["type"]).get("label") or rec["type"]
     except Exception:
         type_label = rec["type"]
+    # 资料状态（函数内导入：materials_api 依赖本模块的 _gen，模块顶层会循环）
+    from . import materials_api
     return {
         "no": rec["no"], "type": rec["type"], "type_label": type_label,
         "client": rec["client"], "mode": rec["mode"], "currency": rec["currency"],
         "filename": rec["filename"], "created_at": rec["created_at"],
         "review_status": rec.get("review_status") or "",
         "signed": bool(rec.get("signed_path")), "signed_at": rec.get("signed_at") or "",
+        "admin_sync_status": rec.get("admin_sync_status") or "unsynced",
+        "admin_synced_at": rec.get("admin_synced_at") or "",
+        "doc_status": materials_api.doc_status_bulk([no]).get(no, "none"),
         # 渲染正文：成品 docx 拆成的内容块（固定文本+动态条款已组装好，照块渲染即可）
         "blocks": _extract_blocks_safe(rec),
         # 结构化内容：form=合同字段（见接口说明文档的字段表），payment=付款结构。

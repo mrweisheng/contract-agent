@@ -51,6 +51,7 @@ with open(open_api._form_path({"filename": filename}), "w", encoding="utf-8") as
 
 # 3) gens 表登记（隔离库）
 store.confirm_no(no, "car", "测试买方", "default", "HKD", filename, "ok")
+store.sync_to_admin(no)   # 2026-11-28：未同步合同对外按「不存在」处理；本测试模拟存量可见单
 
 # 4) 鉴权守卫：未配 key → 403；配了 → 放行；错 key → 401
 import os as _os
@@ -239,6 +240,7 @@ form_doc_cb = {"no": "20261118992", "type": "car_buy", "form": form_cb, "payment
 with open(open_api._form_path({"filename": cb_file}), "w", encoding="utf-8") as fh:
     json.dump(form_doc_cb, fh, ensure_ascii=False)
 store.confirm_no("20261118992", "car_buy", "测试卖方", "car_buy", "HKD", cb_file, "ok")
+store.sync_to_admin("20261118992")   # 2026-11-28：模拟存量可见单
 bc = open_api.extract_blocks(cb_path)
 kc = [b["kind"] for b in bc]
 check(bc[0]["kind"] == "meta" and "合约编号" in bc[0]["text"], "car_buy blocks 首块=编号行")
@@ -297,6 +299,9 @@ for _no, _created, _client in ((OLD_NO, "2026-11-21 23:59:59", "历史客户"),
     # 文件与存档都指向真实存在的同一份，确保 404 是「可见范围」拦下而不是文件缺失
     with open(open_api._form_path({"filename": filename}), "w", encoding="utf-8") as fh:
         json.dump({"form": form, "payment": payment}, fh, ensure_ascii=False)
+    # 2026-11-28：边界单代表「已同步给管理员」的在线合同；历史单（11-21）保持未同步
+    if _no == EDGE_NO:
+        store.sync_to_admin(EDGE_NO)
 
 lst = open_api.list_contracts(limit=200)
 nos = [i["no"] for i in lst["items"]]

@@ -1670,13 +1670,20 @@ const app = createApp({
     const ct = reactive({
       from: "", to: "", client: "", type: "",
       status: "all",   // all / signed / wait / warn（前端过滤，不重新请求）
+      channel: (() => { try { return localStorage.getItem("hx.ct.channel") === "offline" ? "offline" : "online"; } catch { return "online"; } })(),
       view: (() => { try { return localStorage.getItem("hx.ct.view") === "list" ? "list" : "card"; } catch { return "card"; } })(),
       loading: false, error: "", items: [], total: 0, fetched: false,
     });
+    // 在线/线下是主视图（2026-11-28）：线下＝未同步合同（打印后现场签署）。
+    // 状态页签（全部/已签/待签/复核提醒）只在在线视图生效，线下视图单列展示。
+    const ctIsSynced = h => (h.admin_sync_status || "unsynced") === "synced";
     const ctItems = computed(() => ct.items.filter(h => {
-      if (ct.status === "signed") return !!h.signed;
-      if (ct.status === "wait") return !h.signed;
-      if (ct.status === "warn") return h.review_status === "warn";
+      if (ct.channel === "offline" ? ctIsSynced(h) : !ctIsSynced(h)) return false;
+      if (ct.channel === "online") {
+        if (ct.status === "signed") return !!h.signed;
+        if (ct.status === "wait") return !h.signed;
+        if (ct.status === "warn") return h.review_status === "warn";
+      }
       return true;
     }));
     const ctCounts = computed(() => ({
@@ -1685,6 +1692,10 @@ const app = createApp({
       wait: ct.items.filter(h => !h.signed).length,
       warn: ct.items.filter(h => h.review_status === "warn").length,
     }));
+    const ctChCounts = computed(() => {
+      const online = ct.items.filter(ctIsSynced).length;
+      return { online, offline: ct.items.length - online };
+    });
     const ctEmpty = computed(() => ct.fetched && !ct.loading && !ct.error && !ctItems.value.length);
     async function ctFetch() {
       ct.loading = true; ct.error = "";
@@ -1713,6 +1724,23 @@ const app = createApp({
       try { localStorage.setItem("hx.ct.view", ct.view); } catch {}
     }
     function ctSetStatus(s) { ct.status = s; }
+    function ctSetChannel(v) {
+      ct.channel = v === "offline" ? "offline" : "online";
+      try { localStorage.setItem("hx.ct.channel", ct.channel); } catch {}
+    }
+    // 卡片左缘色条：线下=灰 / 待签=琥珀 / 已签=绿 / 需补正=红——先于文字传达状态
+    function ctSpine(h) {
+      if (!ctIsSynced(h)) return "st-offline";
+      if (h.doc_status === "correction") return "st-correct";
+      return h.signed ? "st-signed" : "st-wait";
+    }
+    // 办理资料状态（doc_status 由 /api/contracts 附带）
+    const CT_DOC = {
+      none: { t: "资料未开始", c: "off" }, draft: { t: "资料待提交", c: "off" },
+      reviewing: { t: "资料审核中", c: "info" }, correction: { t: "资料需补正", c: "bad" },
+      done: { t: "资料已齐全", c: "ok" },
+    };
+    function ctDoc(h) { return CT_DOC[h.doc_status] || CT_DOC.none; }
     // 签名图 URL 带签署时间版本：重置后重新签署会生成新图，避免浏览器命中旧缓存
     function ctSigUrl(no, v) {
       const ver = String(v || "").replace(/\D/g, "");
@@ -1810,6 +1838,191 @@ const app = createApp({
       ctFetch();
     }
     function ctReset() { ct.from = ""; ct.to = ""; ct.client = ""; ct.type = ""; ct.status = "all"; ctFetch(); }
+
+    /* ---------- 同步给管理员（2026-11-28） ----------
+       生成成功区与线下合同卡片共用一个确认弹层（ctSyncTarget）。
+       同步幂等：重复调用后端返回首次同步时间；同步成功后
+       - 列表刷新（卡片迁移到在线视图）
+       - 生成页当前 result 打上 _synced 标记，按钮变「已同步」。 */
+    const ctSyncTarget = ref(null);
+    const ctSyncing = ref(false);
+    function ctAskSync(h) { if (h && h.no) ctSyncTarget.value = h; }
+    function gbAskSync() {
+      const r = result.value;
+      if (r && r.no && !r._synced) ctAskSync({ no: r.no, client: "" });
+    }
+    function ctCancelSync() { if (!ctSyncing.value) ctSyncTarget.value = null; }
+    async function ctConfirmSync() {
+      const h = ctSyncTarget.value;
+      if (!h || ctSyncing.value) return;
+      ctSyncing.value = true;
+      try {
+        const r = await fetch("/api/contracts/" + encodeURIComponent(h.no) + "/sync-to-admin",
+                              { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+        ctSyncTarget.value = null;
+        if (result.value && result.value.no === h.no) {
+          result.value._synced = true;
+          result.value._syncedAt = d.admin_synced_at || "";
+        }
+        toast("已同步给管理员 · " + h.no + " 可在小程序查询/转发");
+        // 线下视图里点同步：同步后该单已属在线，切过去让用户看到它归位
+        if (isContracts.value && ct.channel === "offline") ctSetChannel("online");
+        if (isContracts.value) await ctFetch();
+      } catch (e) {
+        toast("同步失败：" + (e.message || e), "error");
+      } finally {
+        ctSyncing.value = false;
+      }
+    }
+
+    /* ---------- 资料审核 / 员工代录抽屉（2026-11-28） ----------
+       dwOpen(h, record)：record=true 为线下合同的「员工代录」模式，
+       显示代录上传按钮（现场纸质客户由经办同事登记，客户无需操作）。 */
+    const dw = reactive({
+      show: false, no: "", client: "", biz: "", record: false,
+      loading: false, error: "", configured: true,
+      docStatus: "none", docSubmittedAt: "", notes: [], items: [],
+      rjId: 0, rjText: "", busy: false,
+    });
+    const DW_ROLE_TITLES = { contract: "合同与车辆", customer: "本人资料",
+                             main_driver: "主司机资料", sub_driver: "副司机资料" };
+    const DW_ROLE_ORDER = ["contract", "customer", "main_driver", "sub_driver"];
+    const DW_ST = { missing: ["未上传", "off"], uploaded: ["未提交", "warn"],
+                    pending: ["待核验", "info"], approved: ["已核验", "ok"],
+                    rejected: ["需补正", "bad"] };
+    const dwGroups = computed(() => {
+      const groups = [];
+      DW_ROLE_ORDER.forEach(role => {
+        const list = dw.items.filter(x => (x.person_role || "customer") === role);
+        if (list.length) groups.push({ role, title: DW_ROLE_TITLES[role] || role, items: list });
+      });
+      // 未知角色兜底归入「本人资料」，条目不消失
+      dw.items.filter(x => !DW_ROLE_ORDER.includes(x.person_role || "customer")).forEach(x => {
+        let g = groups.find(g => g.role === "customer");
+        if (!g) { g = { role: "customer", title: "本人资料", items: [] }; groups.push(g); }
+        g.items.push(x);
+      });
+      return groups;
+    });
+    const DW_DOC = {
+      none: { t: "资料未开始", c: "wait" }, draft: { t: "资料待提交", c: "wait" },
+      reviewing: { t: "审核中", c: "ok" }, correction: { t: "需补正", c: "warn" },
+      done: { t: "已齐全", c: "ok" },
+    };
+    const dwDoc = computed(() => DW_DOC[dw.docStatus] || DW_DOC.none);
+    function dwStText(it) { return (DW_ST[it.status] || [it.status, "off"])[0]; }
+    function dwStCls(it) { return (DW_ST[it.status] || ["", "off"])[1]; }
+    function dwFileUrl(it, i) {
+      return `/api/contracts/${encodeURIComponent(dw.no)}/materials/${it.id}/file?i=${i}`;
+    }
+    async function dwOpen(h, record) {
+      if (!h || !h.no) return;
+      dw.show = true; dw.no = h.no; dw.client = h.client || ""; dw.biz = h.type_label || "";
+      dw.record = !!record;
+      dw.loading = true; dw.error = ""; dw.rjId = 0; dw.rjText = "";
+      try {
+        const r = await fetch("/api/contracts/" + encodeURIComponent(h.no) + "/materials");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const d = await r.json();
+        dw.configured = d.configured !== false;
+        dw.docStatus = d.doc_status || "none";
+        dw.docSubmittedAt = d.doc_submitted_at || "";
+        dw.notes = d.notes || [];
+        dw.items = (d.items || []).map(x => ({ ...x, _edit: x.value || "" }));
+      } catch (e) {
+        dw.error = "加载失败：" + (e.message || e);
+      } finally {
+        dw.loading = false;
+      }
+    }
+    function dwClose() { if (!dw.busy) dw.show = false; }
+    function dwReplace(item) {
+      const i = dw.items.findIndex(x => x.id === item.id);
+      if (i >= 0) dw.items.splice(i, 1, { ...item, _edit: item.value || "" });
+    }
+    async function dwReview(it, action) {
+      if (dw.busy) return;
+      if (action === "reject") { dw.rjId = it.id; dw.rjText = ""; return; }
+      dw.busy = true;
+      try {
+        const r = await fetch(`/api/contracts/${encodeURIComponent(dw.no)}/materials/${it.id}/review`,
+          { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+        if (d.item) dwReplace(d.item);
+        if (typeof d.doc_status === "string") dw.docStatus = d.doc_status;
+        toast("已核验通过 · " + it.name);
+      } catch (e) {
+        toast("操作失败：" + (e.message || e), "error");
+      } finally { dw.busy = false; }
+    }
+    async function dwRejectConfirm(it) {
+      const reason = String(dw.rjText || "").trim();
+      if (!reason) { toast("请填写退回原因", "warn"); return; }
+      if (dw.busy) return;
+      dw.busy = true;
+      try {
+        const r = await fetch(`/api/contracts/${encodeURIComponent(dw.no)}/materials/${it.id}/review`,
+          { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "reject", reason }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+        dw.rjId = 0; dw.rjText = "";
+        if (d.item) dwReplace(d.item);
+        if (typeof d.doc_status === "string") dw.docStatus = d.doc_status;
+        toast("已退回 · 客户端将提示重新上传");
+      } catch (e) {
+        toast("操作失败：" + (e.message || e), "error");
+      } finally { dw.busy = false; }
+    }
+    // 代录上传：隐藏 file input，按项触发
+    const dwFileInput = ref(null);
+    let dwUploadTarget = 0;
+    function dwPickUpload(it) {
+      if (dw.busy || it.status === "approved") return;
+      dwUploadTarget = it.id;
+      const el = dwFileInput.value;
+      if (el) { el.value = ""; el.click(); }
+    }
+    async function dwOnFile(e) {
+      const f = e.target.files && e.target.files[0];
+      const target = dwUploadTarget;
+      dwUploadTarget = 0;
+      if (!f || !target) return;
+      dw.busy = true;
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const r = await fetch(`/api/contracts/${encodeURIComponent(dw.no)}/materials/${target}/upload`,
+          { method: "POST", body: fd });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+        if (d.item) dwReplace(d.item);
+        toast("已代录上传，待核验");
+      } catch (err) {
+        toast("上传失败：" + (err.message || err), "error");
+      } finally { dw.busy = false; e.target.value = ""; }
+    }
+    async function dwSaveInfo(it) {
+      const val = String(it._edit || "").trim();
+      if (!val) { toast("请先填写内容", "warn"); return; }
+      if (dw.busy || it.status === "approved") return;
+      dw.busy = true;
+      try {
+        const r = await fetch(`/api/contracts/${encodeURIComponent(dw.no)}/materials/${it.id}`,
+          { method: "PUT", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ value: val }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+        if (d.item) dwReplace(d.item);
+        toast("已保存，待核验");
+      } catch (e) {
+        toast("保存失败：" + (e.message || e), "error");
+      } finally { dw.busy = false; }
+    }
     const CT_TABS = [
       { key: "all", label: "全部" }, { key: "signed", label: "已签署" },
       { key: "wait", label: "待签署" }, { key: "warn", label: "复核提醒" },
@@ -2444,6 +2657,9 @@ const app = createApp({
       ctItems, ctCounts, ctSetView, ctSetStatus, ctSigUrl, ctShortTime, ctPhone,
       ctNickFallback, ctCopyPhone, ctSig, ctOpenSig, ctCloseSig, CT_TABS,
       ctResetTarget, ctResetting, ctAskReset, ctAskResetByNo, ctCancelReset, ctConfirmReset,
+      ctIsSynced, ctSetChannel, ctChCounts, ctSpine, ctDoc, ctAskSync, gbAskSync, ctCancelSync,
+      ctConfirmSync, ctSyncTarget, ctSyncing, dw, dwGroups, dwDoc, dwOpen, dwClose, dwFileUrl,
+      dwReview, dwRejectConfirm, dwPickUpload, dwOnFile, dwSaveInfo, dwStText, dwStCls, dwFileInput,
       isUsers, isFullPage, um, umEmpty, umFetch, umReset, umInitial, umSetRole, umRevealOpenid,
     };
   },
@@ -2520,106 +2736,74 @@ const app = createApp({
         </span>
       </div>
       <div class="ct-statusbar">
-        <div class="ct-stabs">
+        <div class="ct-channel">
+          <button class="ct-chbtn" :class="{ on: ct.channel === 'online' }" @click="ctSetChannel('online')"
+                  title="已同步给管理员，可转发客户在线签署">在线合同 <i>{{ ctChCounts.online }}</i></button>
+          <button class="ct-chbtn" :class="{ on: ct.channel === 'offline' }" @click="ctSetChannel('offline')"
+                  title="未同步合同：打印后客户在公司现场签署">线下合同 <i>{{ ctChCounts.offline }}</i></button>
+        </div>
+        <div class="ct-stabs" v-if="ct.channel === 'online'">
           <button v-for="t in CT_TABS" :key="t.key" class="ct-stab"
                   :class="{ on: ct.status === t.key }" @click="ctSetStatus(t.key)">
             {{ t.label }}<i>{{ ctCounts[t.key] }}</i>
           </button>
         </div>
-        <span class="ct-sort">按生成时间倒序</span>
+        <span class="ct-sort" v-else>线下合同 · 打印后现场签署，系统不记录纸面签署状态</span>
       </div>
       <div class="pane-body ct-body">
         <div class="ct-err" v-if="ct.error">⚠ {{ ct.error }}</div>
         <div class="ct-loading" v-else-if="ct.loading"><span class="spin dark"></span> 查询中…</div>
         <div class="ct-grid" v-else-if="ctItems.length && ct.view === 'card'">
-          <article class="ct-card" :class="h.signed ? 'signed' : 'unsigned'"
-                   v-for="h in ctItems" :key="h.no">
-            <div class="ct-card-head">
-              <span class="ct-no">{{ h.no }}</span>
-              <span class="ct-tags">
-                <span class="ct-tag" :class="h.signed ? 'sign' : 'wait'">{{ h.signed ? '已签' : '待签' }}</span>
-                <span v-if="h.review_status === 'warn'" class="ct-tag warn" title="AI 复核有提示">复核提醒</span>
-                <span v-else-if="h.review_status === 'pass'" class="ct-tag ok" title="AI 复核通过">复核过</span>
-              </span>
+          <article class="ct-card" :class="ctSpine(h)" v-for="h in ctItems" :key="h.no">
+            <div class="c-row1">
+              <div class="c-client">{{ h.client || '—' }}<span class="c-biz">{{ h.type_label || '—' }}</span></div>
+              <div class="c-amount" :class="{ empty: !h.amount }">
+                <div class="c-amt-num" v-if="h.amount"><small>{{ h.currency === 'CNY' ? '¥' : 'HK$' }}</small>{{ commas(h.amount) }}</div>
+                <div class="c-amt-num" v-else>—</div>
+                <div class="c-amt-lab">合同金额</div>
+              </div>
             </div>
-            <div class="ct-card-main">
-              <div class="ct-card-id">
-                <div class="ct-biz"><i></i>{{ h.type_label || '—' }}</div>
-                <div class="ct-client" :title="h.client || ''">{{ h.client || '—' }}</div>
-              </div>
-              <div class="ct-amount" :class="{ empty: !h.amount }">
-                <div class="ct-amt-lab">合同金额</div>
-                <div class="ct-amt-num" v-if="h.amount">
-                  <small>{{ h.currency === 'CNY' ? '¥' : 'HK$' }}</small>{{ commas(h.amount) }}
-                </div>
-                <div class="ct-amt-num" v-else>—</div>
-              </div>
+            <div class="c-row2">
+              <span class="c-no">NO.{{ h.no }}</span><span class="c-sep">·</span>
+              <span>生成 {{ ctShortTime(h.created_at) }}</span><span class="c-sep">·</span>
+              <span class="c-flag" :class="ctIsSynced(h) ? 'online' : 'offline'">{{ ctIsSynced(h) ? '在线 · 已同步' : '线下 · 未同步' }}</span>
+              <span v-if="h.review_status === 'warn'" class="ct-tag warn" title="AI 复核有提示">复核提醒</span>
+              <span v-else-if="h.review_status === 'pass'" class="ct-tag ok" title="AI 复核通过">复核过</span>
             </div>
 
-            <!-- 签署栏：签名图是主体，微信资料缺失时逐项降级 -->
-            <div class="ct-signbox" v-if="h.signed">
-              <div class="ct-signhead">
-                <span>签署人签名</span>
-                <span class="ct-signright">
-                  <span class="ct-signedat"><b>已签</b> {{ ctShortTime(h.signed_at) }}</span>
-                  <button class="ct-sigreset" @click.stop="ctAskReset(h)"
-                          title="重置签署：清除已签状态并解绑微信用户，可重新分享签署">
-                    <span v-html="icon('rotate', 'ct-ic')"></span>重置签署
-                  </button>
-                </span>
-              </div>
-              <div class="ct-sigcanvas" v-if="!h._sigErr" @click="ctOpenSig(h)"
-                   @keyup.enter="ctOpenSig(h)" tabindex="0" role="button"
-                   title="点击查看签名大图">
-                <img :src="ctSigUrl(h.no, h.signed_at)" loading="lazy" draggable="false"
-                     :alt="(h.signer_nickname || h.client || '签署人') + ' 的手写签名'"
-                     @error="h._sigErr = true">
-                <span class="ct-sigzoom"><span v-html="icon('image', 'ct-ic')"></span>查看大图</span>
-              </div>
-              <div class="ct-sigfail" v-else>
-                <span v-html="icon('image', 'ct-ic')"></span>
-                <span>签名图暂不可用 · 请下载已签版核对</span>
-              </div>
-              <div class="ct-signmeta">
-                <img v-if="h.signer_avatar_url && !h._avErr" class="ct-avatar"
-                     :src="h.signer_avatar_url" loading="lazy" alt="" @error="h._avErr = true">
-                <span v-if="h.signer_nickname" class="ct-nick"><i>微信昵称</i>{{ h.signer_nickname }}</span>
-                <span v-else-if="h.signer_avatar_url && !h._avErr" class="ct-nick"><i>微信</i>仅授权头像</span>
-                <span v-else class="ct-nick miss">{{ h.signer_bound ? '未授权微信资料' : '已签 · 未绑定微信用户' }}</span>
-                <template v-if="h.signer_phone">
-                  <span class="ct-meta-sep"></span>
-                  <button class="ct-phone" @click.stop="ctCopyPhone(h.signer_phone)" title="点击复制手机号">
-                    <i>手机</i>{{ ctPhone(h.signer_phone) }}
-                    <span v-html="icon('copy', 'ct-ic')"></span>
-                  </button>
-                </template>
-              </div>
+            <!-- 签署/资料状态行：签名缩略化，签名图是核对信息不是卡片主角 -->
+            <div class="c-row3" v-if="h.signed">
+              <span class="c-sig" v-if="!h._sigErr" @click="ctOpenSig(h)" title="点击查看签名大图">
+                <img :src="ctSigUrl(h.no, h.signed_at)" loading="lazy" draggable="false" alt=""
+                     @error="h._sigErr = true"></span>
+              <span class="c-siger"><i>签署</i><b>{{ ctNickFallback(h) }}</b><span
+                    v-if="h.signer_phone"> · {{ ctPhone(h.signer_phone) }}</span> · {{ ctShortTime(h.signed_at) }}</span>
+              <span class="ct-tag sign">已签</span>
+              <span v-if="ctIsSynced(h)" class="c-docpill" :class="'p-' + ctDoc(h).c"
+                    title="点击审核办理资料" @click="dwOpen(h)">{{ ctDoc(h).t }}</span>
             </div>
-
-            <div class="ct-signbox waiting" v-else>
-              <div class="ct-signhead"><span>签署人签名</span><span class="ct-signedat">待客户签署</span></div>
-              <div class="ct-waitbox">
-                <span class="ct-pen" v-html="icon('pen', 'ct-pen-ic')"></span>
-                <span class="ct-waittext">等待客户在小程序手写签名
-                  <small>签署后自动回传签名图、姓名与手机号</small>
-                </span>
-              </div>
-              <div class="ct-signmeta"><span class="ct-nick miss">尚无签署人信息</span></div>
+            <div class="c-waitstrip" v-else-if="ctIsSynced(h)">
+              <span class="c-pen" v-html="icon('pen', 'ct-pen-ic')"></span>
+              <span class="c-waittext">等待客户在小程序手写签名<small>转发后客户签署即回传</small></span>
             </div>
+            <div class="c-offstrip" v-else>🖨 线下合同 · 打印后现场签署，系统不记录纸面签署状态</div>
 
-            <div class="ct-card-foot">
-              <span class="ct-created">生成于 {{ h.created_at }}</span>
-              <div class="ct-card-acts">
-                <button class="btn sm ghost" @click="ctWord(h)">Word</button>
-                <button class="btn sm ghost" :disabled="pdfBusy" @click="ctPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button>
-              </div>
+            <div class="c-row4">
+              <span class="c-act-hint" v-if="!h.signed && ctIsSynced(h)">同步后由管理员在小程序转发给客户</span>
+              <span class="spacer"></span>
+              <button v-if="!ctIsSynced(h)" class="btn sm gold" @click="ctAskSync(h)">同步给管理员 ↗</button>
+              <button v-if="ctIsSynced(h) && h.signed" class="btn sm" @click="dwOpen(h)">资料审核</button>
+              <button class="btn sm ghost" @click="ctWord(h)">Word</button>
+              <button class="btn sm ghost" :disabled="pdfBusy" @click="ctPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button>
+              <button v-if="h.signed" class="btn sm ghost ct-row-reset" @click="ctAskReset(h)"
+                      title="重置签署：清除已签状态并解绑微信用户，可重新分享签署">重置签署</button>
             </div>
           </article>
         </div>
         <table class="ct-table" v-else-if="ctItems.length">
           <thead><tr>
             <th>合同编号</th><th>业务</th><th>客户 / 签约方</th><th>金额</th>
-            <th class="ct-col-opt">生成时间</th><th>状态</th><th>签署人与手机号</th><th class="ct-act">操作</th>
+            <th class="ct-col-opt">生成时间</th><th>状态</th><th>渠道 / 资料</th><th>签署人与手机号</th><th class="ct-act">操作</th>
           </tr></thead>
           <tbody>
             <tr v-for="h in ctItems" :key="h.no">
@@ -2633,6 +2817,11 @@ const app = createApp({
               <td>
                 <span class="ct-tag" :class="h.signed ? 'sign' : 'wait'">{{ h.signed ? '已签' : '待签' }}</span>
                 <span v-if="h.review_status === 'warn'" class="ct-tag warn" title="AI 复核有提示">复核提醒</span>
+              </td>
+              <td>
+                <span class="ct-tag" :class="ctIsSynced(h) ? 'ok' : 'wait'">{{ ctIsSynced(h) ? '在线' : '线下' }}</span>
+                <span v-if="ctIsSynced(h) && h.signed" class="c-docpill t" :class="'p-' + ctDoc(h).c"
+                      title="点击审核办理资料" @click="dwOpen(h)">{{ ctDoc(h).t }}</span>
               </td>
               <td>
                 <div class="ct-signer-cell" v-if="h.signed">
@@ -2651,6 +2840,8 @@ const app = createApp({
                 <span v-else class="dim">未签</span>
               </td>
               <td class="ct-act">
+                <button v-if="!ctIsSynced(h)" class="btn sm gold" @click="ctAskSync(h)">同步</button>
+                <button v-if="ctIsSynced(h) && h.signed" class="btn sm" @click="dwOpen(h)">资料</button>
                 <button class="btn sm" @click="ctWord(h)">Word</button>
                 <button class="btn sm ghost" :disabled="pdfBusy" @click="ctPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button>
                 <button v-if="h.signed" class="btn sm ghost ct-row-reset" @click="ctAskReset(h)"
@@ -3552,6 +3743,12 @@ const app = createApp({
         <button v-if="result && result.ok" class="btn gold" @click="download()">✓ 下载 Word</button>
         <button v-if="result && result.ok" class="btn ghost" :disabled="pdfBusy" @click="downloadPdfNow()">
           <span v-if="pdfBusy" class="spin"></span>{{ pdfBusy ? '生成中…' : '下载 PDF' }}</button>
+        <!-- 同步给管理员（2026-11-28）：线下打印签署的单无需同步 -->
+        <button v-if="result && result.ok && !result._synced" class="btn gold" :disabled="ctSyncing"
+                @click="gbAskSync()" title="同步后进入小程序管理员端，可转发客户在线签署；线下打印签署无需同步">
+          <span v-if="ctSyncing" class="spin light"></span>同步给管理员 ↗</button>
+        <button v-else-if="result && result.ok && result._synced" class="btn synced" disabled
+                :title="result._syncedAt ? '同步于 ' + result._syncedAt : ''">✓ 已同步给管理员</button>
         <!-- 必填齐了就可点；付款没对齐不禁用——点了弹窗说明，不实际生成 -->
         <button v-else class="btn accent" :disabled="missing.length > 0 || generating || extracting || parsing" @click="tryGenerate">
           <span v-if="generating" class="spin light"></span>{{ generating ? '生成中…' : '生成合同 →' }}
@@ -3683,6 +3880,106 @@ const app = createApp({
     </div>
 
     <!-- ================= 重置签署二次确认（管理端重测签署流程） ================= -->
+    <!-- 同步给管理员确认（生成成功区 / 线下合同卡片共用，2026-11-28） -->
+    <div class="modal-mask" v-if="ctSyncTarget" @click.self="ctCancelSync()">
+      <div class="modal-card ct-resetcard">
+        <div class="modal-head"><h3>同步给管理员？</h3></div>
+        <div class="modal-body">
+          <div class="note">合同 <b>{{ ctSyncTarget.no }}</b><template v-if="ctSyncTarget.client"> · {{ ctSyncTarget.client }}</template></div>
+          <ul class="ct-reset-list">
+            <li>同步后进入小程序管理员端，管理员可查询、下载并转发给客户<b>在线签署</b></li>
+            <li>线下打印签署的合同<b>无需同步</b>；未同步合同在小程序按「不存在」处理</li>
+            <li>同步幂等：重复点击不报错，以首次同步时间为准</li>
+          </ul>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" @click="ctCancelSync()" :disabled="ctSyncing">取消</button>
+          <button class="btn gold" @click="ctConfirmSync()" :disabled="ctSyncing">
+            <span v-if="ctSyncing" class="spin light"></span>{{ ctSyncing ? '同步中…' : '确认同步' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 办理资料审核 / 员工代录抽屉（2026-11-28）：逐项通过/退回，退回必填原因 -->
+    <div class="dw-mask" v-if="dw.show" @click.self="dwClose()">
+      <aside class="dw-panel">
+        <div class="dw-head">
+          <div class="dw-title">
+            <b>办理资料<template v-if="dw.client"> · {{ dw.client }}</template></b>
+            <span class="ct-tag" :class="dwDoc.c" v-if="dw.configured">{{ dwDoc.t }}</span>
+            <span class="spacer"></span>
+            <button class="btn sm ghost" @click="dwClose()">关闭</button>
+          </div>
+          <div class="dw-sub">NO.{{ dw.no }}<template v-if="dw.biz"> · {{ dw.biz }}</template>
+            <template v-if="dw.docSubmittedAt"> · 提交于 {{ dw.docSubmittedAt }}</template>
+            <template v-if="dw.record"> · <b>员工代录</b>：现场客户无需操作，由经办同事登记</template></div>
+        </div>
+        <div class="dw-body">
+          <div class="ct-err" v-if="dw.error">⚠ {{ dw.error }}</div>
+          <div class="ct-loading" v-else-if="dw.loading"><span class="spin dark"></span> 查询中…</div>
+          <template v-else-if="!dw.configured">
+            <div class="dw-note info">该业务类型暂未配置资料清单（如收车，待公司提供后开放）</div>
+          </template>
+          <template v-else>
+            <div class="dw-note ok" v-if="dw.docStatus === 'done'">资料已齐全 · 全部必填资料核验通过</div>
+            <div class="dw-note warn" v-else-if="dw.docStatus === 'correction'">有资料被退回 · 已通知客户重传，重新上传后回到待核验</div>
+            <div class="dw-note info" v-else-if="dw.docStatus === 'reviewing'">客户已提交，逐项核验；必填项全部通过即视为资料齐全</div>
+            <div class="dw-note info" v-else>客户尚未提交资料</div>
+            <div class="dw-note info" v-for="(n, ni) in dw.notes" :key="'n' + ni">{{ n }}</div>
+
+            <div class="dw-group" v-for="g in dwGroups" :key="g.role">
+              <div class="dw-gtitle">{{ g.title }}</div>
+              <div class="dw-item" v-for="it in g.items" :key="it.id">
+                <div class="dw-item-top">
+                  <div class="dw-thumb" v-if="it.kind !== 'info'">
+                    <img v-if="(it.files || []).length" :src="dwFileUrl(it, 0)" loading="lazy" alt="">
+                    <span v-else class="dw-thumb-empty">无图</span>
+                    <span class="dw-thumb-cnt" v-if="(it.files || []).length > 1">{{ it.files.length }} 张</span>
+                  </div>
+                  <div class="dw-main">
+                    <div class="dw-name">{{ it.name }}
+                      <span class="ct-tag wait" v-if="it.conditional"
+                            title="按需资料：不计入资料齐全判定，可后补">按需<template v-if="it.condition_note"> · {{ it.condition_note }}</template></span>
+                    </div>
+                    <div class="dw-req" v-if="it.requirement">{{ it.requirement }}</div>
+                    <div class="dw-guide" v-if="it.guide">💡 {{ it.guide }}</div>
+                    <div class="dw-reason" v-if="it.status === 'rejected' && it.reject_reason">退回原因：{{ it.reject_reason }}</div>
+                  </div>
+                  <span class="ct-tag" :class="dwStCls(it)">{{ dwStText(it) }}</span>
+                </div>
+
+                <div class="dw-info" v-if="it.kind === 'info'">
+                  <input class="f-inp" v-model="it._edit" :disabled="it.status === 'approved'"
+                         placeholder="填写内容" @keyup.enter="dwSaveInfo(it)">
+                  <button class="btn sm" :disabled="dw.busy || it.status === 'approved' || !(it._edit || '').trim()"
+                          @click="dwSaveInfo(it)">保存</button>
+                </div>
+                <div class="dw-photos" v-if="it.kind !== 'info' && (it.files || []).length > 1">
+                  <a class="dw-photo" v-for="(f, fi) in it.files" :key="fi"
+                     :href="dwFileUrl(it, fi)" target="_blank" :title="'第 ' + (fi + 1) + ' 张（点击原图）'">
+                    <img :src="dwFileUrl(it, fi)" loading="lazy" alt="">
+                  </a>
+                </div>
+                <div class="dw-rj" v-if="dw.rjId === it.id">
+                  <input class="f-inp" v-model="dw.rjText" placeholder="退回原因（将展示给客户）"
+                         @keyup.enter="dwRejectConfirm(it)">
+                  <button class="btn sm accent" :disabled="dw.busy || !dw.rjText.trim()" @click="dwRejectConfirm(it)">确认退回</button>
+                </div>
+                <div class="dw-acts">
+                  <button class="btn sm ok" v-if="it.status === 'pending'" :disabled="dw.busy" @click="dwReview(it, 'approve')">通过</button>
+                  <button class="btn sm ghost" v-if="it.status === 'pending'" :disabled="dw.busy" @click="dwReview(it, 'reject')">退回</button>
+                  <button class="btn sm gold" v-if="dw.record && it.kind !== 'info' && it.status !== 'approved'"
+                          :disabled="dw.busy" @click="dwPickUpload(it)">代录上传</button>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </aside>
+    </div>
+    <input type="file" ref="dwFileInput" accept="image/*" style="display:none" @change="dwOnFile">
+
     <div class="modal-mask" v-if="ctResetTarget" @click.self="ctCancelReset()">
       <div class="modal-card ct-resetcard">
         <div class="modal-head"><h3>重置签署？</h3></div>

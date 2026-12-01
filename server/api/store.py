@@ -17,6 +17,11 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 OUT_DIR = os.path.join(DATA_DIR, "out")
 DB_PATH = os.path.join(DATA_DIR, "contracts.db")
 
+# 对外可见起始日（含当天）。原定义在 open_api，2026-11-28 迁到这里：
+# 首次加 admin_sync_status 列时的存量迁移要按它圈定「补标 synced」的范围，
+# store 不能反向 import open_api；open_api 改为从这里取值，语义不变。
+VISIBLE_FROM = "2026-11-22"
+
 _lock = threading.Lock()
 
 PENDING_STALE_MIN = 15  # 崩溃残留占位的清扫阈值
@@ -82,6 +87,31 @@ def init():
             c.execute("ALTER TABLE gens ADD COLUMN unsealed INTEGER DEFAULT 0")
         except Exception:
             pass  # 列已存在
+        # 在线合同同步（2026-11-28）：unsynced=线下合同（打印现场签），synced=已进小程序管理员端。
+        # 首次加列＝存量迁移（方案 8.1）：已签合同与可见起始日后的旧单补标 synced，
+        # 保证改造上线后历史分享链接不失效；之后新生成的合同默认 unsynced。
+        # 注意 UPDATE 必须跟在成功的 ALTER 之后，靠 ALTER 失败保证只执行一次。
+        try:
+            c.execute("ALTER TABLE gens ADD COLUMN admin_sync_status TEXT DEFAULT 'unsynced'")
+            c.execute("UPDATE gens SET admin_sync_status='synced' "
+                      "WHERE COALESCE(signed_path,'')<>'' OR substr(created_at,1,10)>=?",
+                      (VISIBLE_FROM,))
+        except Exception:
+            pass  # 列已存在
+        try:
+            c.execute("ALTER TABLE gens ADD COLUMN admin_synced_at TEXT DEFAULT ''")
+        except Exception:
+            pass  # 列已存在
+        try:
+            c.execute("ALTER TABLE gens ADD COLUMN admin_synced_by TEXT DEFAULT ''")
+        except Exception:
+            pass  # 列已存在
+        # 办理资料提交时间（合同级）：区分资料「草稿」与「已提交审核」，
+        # 明细在 doc_items 表。空串=未提交。
+        try:
+            c.execute("ALTER TABLE gens ADD COLUMN doc_submitted_at TEXT DEFAULT ''")
+        except Exception:
+            pass  # 列已存在
         c.execute("""CREATE TABLE IF NOT EXISTS fx_rate (
             base TEXT,
             quote TEXT,
@@ -119,10 +149,42 @@ def init():
         except Exception:
             pass  # 列已存在
         c.execute("UPDATE users SET role='user' WHERE role IS NULL OR role=''")
+        # 办理资料首次上传前《资料使用与隐私说明》的同意时间（审核合规留痕）
+        try:
+            c.execute("ALTER TABLE users ADD COLUMN doc_consent_at TEXT DEFAULT ''")
+        except Exception:
+            pass  # 列已存在
         c.execute("""CREATE TABLE IF NOT EXISTS user_sessions (
             token TEXT PRIMARY KEY,
             user_id INTEGER,
             expires_at TEXT
+        )""")
+        # 办理资料明细（2026-11-28）：每合同 × 每资料项 × 每人员角色一行。
+        # 清单在首次查询时按业务类型模板（materials_api.DOC_TEMPLATES）固化快照，
+        # 后续模板调整不影响已生成合同的资料项；files 是 JSON 数组（一项可多张：
+        # 身份证正反面 2 张、驾驶证正副页 2 张）；conditional=1 的按需条目
+        # （两地牌司机信息可后补）不计入「资料齐全」判定。
+        c.execute("""CREATE TABLE IF NOT EXISTS doc_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            gen_no TEXT,
+            item_key TEXT,
+            name TEXT,
+            kind TEXT DEFAULT 'photo',
+            requirement TEXT DEFAULT '',
+            guide TEXT DEFAULT '',
+            min_photos INTEGER DEFAULT 1,
+            required INTEGER DEFAULT 1,
+            conditional INTEGER DEFAULT 0,
+            condition_note TEXT DEFAULT '',
+            person_role TEXT DEFAULT 'customer',
+            sort INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'missing',
+            files TEXT DEFAULT '[]',
+            value TEXT DEFAULT '',
+            reject_reason TEXT DEFAULT '',
+            uploaded_by TEXT DEFAULT '',
+            uploaded_at TEXT DEFAULT '',
+            reviewed_at TEXT DEFAULT ''
         )""")
         # 電子收據（2026-11-26）：与合同流水**完全隔离**的独立表。
         # 不复用 gens —— gens 是合同总表，合同管理页直接全表查，发票混进去会污染列表与统计。
@@ -312,15 +374,20 @@ def history(limit: int = 50):
 
 
 def contracts_query(date_from: str = "", date_to: str = "", client: str = "",
-                    type_key: str = "", limit: int = 200):
+                    type_key: str = "", limit: int = 200, only_synced: bool = False):
     """合同管理列表：只取生成成功的单，按生成时间倒序。
 
     date_from/date_to：YYYY-MM-DD，按 created_at 的日期部分比较（含边界，空=不限）；
     client：模糊匹配 客户 / 合同编号 / 签署人微信昵称 / 签署人手机号（2026-11-25 扩展，
             后台按签署人手机号找单是高频动作）；type_key：业务类型精确匹配。
+    only_synced（2026-11-28）：只返回已同步给管理员的「在线合同」——对外接口与
+    小程序管理员列表用；后台工作台的合同管理不过滤（线下合同也要能看能下载）。
     返回 (符合条件的总条数, 当前页行) —— 总条数用于前端提示「共 N 份」。
     """
     where, args = ["status='ok'", "COALESCE(is_sample,0)=0"], []
+    if only_synced:
+        # 存量迁移把历史可见单都补标过 synced，这里 COALESCE 只兜底异常空值
+        where.append("COALESCE(admin_sync_status,'synced')='synced'")
     if date_from:
         where.append("date(created_at) >= date(?)")
         args.append(date_from)
@@ -340,7 +407,8 @@ def contracts_query(date_from: str = "", date_to: str = "", client: str = "",
         total = c.execute(f"SELECT COUNT(*) FROM gens WHERE {cond}", args).fetchone()[0]
         rows = c.execute(
             "SELECT no,type,client,mode,currency,filename,created_at,review_status,"
-            "signed_path,signed_at,signed_user_id FROM gens WHERE " + cond +
+            "signed_path,signed_at,signed_user_id,admin_sync_status,admin_synced_at,doc_submitted_at "
+            "FROM gens WHERE " + cond +
             " ORDER BY created_at DESC, id DESC LIMIT ?",
             (*args, limit),
         ).fetchall()
@@ -459,6 +527,41 @@ def mark_unsealed(no: str):
     PDF 下载据此不盖骑缝章、对外/小程序详情据此 stamped=false；历史单无此标记＝原行为。"""
     with _lock, _conn() as c:
         c.execute("UPDATE gens SET unsealed=1 WHERE no=? AND status='ok'", (no,))
+
+
+# ---------- 在线合同同步（2026-11-28） ----------
+
+def sync_to_admin(no: str, by: str = ""):
+    """同步给管理员：unsynced → synced，幂等（重复调用返回首次同步时间，不报错）。
+
+    只有生成成功的正式合同可同步；失败单/示例单返回 None 由调用方报错。
+    返回同步后的 gens 行（dict）。"""
+    with _lock, _conn() as c:
+        row = c.execute("SELECT * FROM gens WHERE no=?", (no,)).fetchone()
+        if not row:
+            return None
+        row = dict(row)
+        if row["status"] != "ok" or row.get("is_sample"):
+            return None
+        if (row["admin_sync_status"] or "") == "synced":
+            return dict(row)
+        c.execute(
+            "UPDATE gens SET admin_sync_status='synced', admin_synced_at=?, admin_synced_by=? "
+            "WHERE no=?", (_now(), by, no))
+        return dict(c.execute("SELECT * FROM gens WHERE no=?", (no,)).fetchone())
+
+
+def user_mark_doc_consent(uid: int):
+    """记录用户首次上传办理资料前同意《资料使用与隐私说明》的时间（只记首次）。"""
+    with _conn() as c:
+        c.execute("UPDATE users SET doc_consent_at=? WHERE id=? AND COALESCE(doc_consent_at,'')=''",
+                  (_now(), uid))
+
+
+def set_doc_submitted(no: str):
+    """资料提交标记：草稿 → 公司审核 的合同级状态切换点。"""
+    with _lock, _conn() as c:
+        c.execute("UPDATE gens SET doc_submitted_at=? WHERE no=?", (_now(), no))
 
 
 # ---------- 小程序用户（微信一键登录 2026-11-20） ----------
