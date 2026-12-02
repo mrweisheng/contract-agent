@@ -441,16 +441,18 @@ def build_spec(data: dict) -> tuple:
     # 今日需付：rules.md 67-69，涉及多币种时汇总区并列两个付款口径
     today_pay = {}
     selfcheck = {}
+    hkd_ref = False
     if len(currencies) == 1:
         c = currencies[0]
         today_pay = {("cny" if c == "CNY" else "hkd"):
                      f"{CUR_SYMBOL[c]} {floor_amount(due[c]):,.2f}"}
-        # 续期收费（2026-11-18 用户侧要求）：全港币单并列人民币参考口径，港币在前。
-        # 折算照全系统标准：正净额（要收的钱）换算加 1%（静默），负净额足额折不收手续费；
-        # 无汇率时只出单口径不硬算。
-        if is_renew_biz and c == "HKD" and hkd_to_cny:
+        # 全港币单并列人民币参考口径，港币在前（2026-12-02 用户拍板全部业务统一；
+        # 原本只有续期收费有，2026-11-18）。折算照全系统标准：正净额（要收的钱）
+        # 换算加 1%（静默），负净额足额折不收手续费；无汇率时只出单口径不硬算。
+        if c == "HKD" and hkd_to_cny:
             cv = due["HKD"] * hkd_to_cny * (factor if due["HKD"] > 0 else 1.0)
             today_pay["cny"] = f"¥ {floor_amount(cv):,.2f}"
+            hkd_ref = True
     else:
         if not cny_to_hkd:
             warnings.append(
@@ -686,7 +688,7 @@ def build_spec(data: dict) -> tuple:
         "next_pay": np_spec,
         "amount_note": amount_note,
         "note_hidden": is_renew_biz and currencies == ["HKD"] and not has_gift and not has_paid,
-        "today_hkd_first": is_renew_biz,
+        "today_hkd_first": is_renew_biz or hkd_ref,
     }
     if data.get("overrides"):
         spec["overrides"] = data["overrides"]
