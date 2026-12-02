@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""在线合同同步 + 办理资料 离线测试（2026-11-28）：
-覆盖存量迁移（方案 8.1）、同步幂等、only_synced 过滤、_gen 同步校验、
+"""在线合同同步 + 办理资料 离线测试（2026-11-28；2026-12-02 改严格口径）：
+覆盖存量严格归位（一律线下、手动同步保留）、同步幂等、only_synced 过滤、_gen 同步校验、
 资料清单快照（car / 两地牌系 / 高才移民 / 未配置）、状态机全流程、
 用户权限（绑定校验）与员工代录。隔离：store 落临时目录，不碰真实库。"""
 import sys, io, os, json, tempfile, shutil
@@ -35,23 +35,35 @@ def raises_http(fn, code):
         return False
 
 
-# ---------- 0) 模拟旧库：手工建一个没有新列的 gens，插入历史数据后再 init 触发迁移 ----------
+# ---------- 0) 严格口径（2026-12-02）：存量一律线下，只有手动同步过的才算在线 ----------
+# 模拟旧库：手工建一个没有新列的 gens，插入历史数据后再 init 触发加列
 with store._conn() as c:
     c.execute("""CREATE TABLE gens (
         id INTEGER PRIMARY KEY AUTOINCREMENT, no TEXT UNIQUE, type TEXT, client TEXT,
         mode TEXT, currency TEXT, filename TEXT, status TEXT, created_at TEXT)""")
-    # 可见范围内的历史单（无签名列：由 init 的 ALTER 循环补默认值）
+    # 可见范围内的历史未签单（无签名列：由 init 的 ALTER 循环补默认值）
     c.execute("INSERT INTO gens(no,type,client,mode,currency,filename,status,created_at) "
               "VALUES('20261123001','car','老陈在管员端','default','HKD','a.docx','ok','2026-11-23 10:00:00')")
-    # 可见起始日之前的未签单：从未进过管理员端，迁移后应保持未同步
+    # 可见起始日之前的未签单
     c.execute("INSERT INTO gens(no,type,client,mode,currency,filename,status,created_at) "
               "VALUES('20261120002','car','更早的历史单','default','HKD','b.docx','ok','2026-11-20 10:00:00')")
-store.init()   # 首次 init：加列（含 admin_sync_status）+ 存量迁移（方案 8.1）
+store.init()   # 首次 init：加列（默认 unsynced），不再补标 synced
 
-check(store.get_gen("20261123001")["admin_sync_status"] == "synced",
-      "存量迁移：可见范围内的历史合同补标 synced（兼容已分享链接）")
+check(store.get_gen("20261123001")["admin_sync_status"] == "unsynced",
+      "严格口径：可见范围内的存量合同也是 unsynced（一律线下）")
 check(store.get_gen("20261120002")["admin_sync_status"] == "unsynced",
-      "可见起始日之前的未签合同保持 unsynced（从未进过管理员端）")
+      "可见起始日之前的未签合同保持 unsynced")
+
+# 模拟「已部署过 8.1 迁移的服务器」：旧行被补标 synced 但无同步时间 → 再 init 应翻回
+with store._conn() as c:
+    c.execute("UPDATE gens SET admin_sync_status='synced', admin_synced_at='' WHERE no='20261123001'")
+store.sync_to_admin("20261120002")   # 手动同步：synced + 落同步时间
+store.init()   # 再次启动：幂等归位
+check(store.get_gen("20261123001")["admin_sync_status"] == "unsynced",
+      "部署即生效：8.1 迁移补标的行（synced 无同步时间）启动时翻回 unsynced")
+check(store.get_gen("20261120002")["admin_sync_status"] == "synced"
+      and store.get_gen("20261120002")["admin_synced_at"],
+      "手动同步过的行（带同步时间）启动归位不误伤")
 
 
 def add(no, type_key, client, created, status="ok", signed="", uid=None, sample=0):
@@ -69,7 +81,7 @@ add("20261128002", "new_port", "新客户乙", "2026-11-28 11:00:00")
 add("20261128003", "car", "失败单", "2026-11-28 12:00:00", status="failed")
 
 check(store.get_gen("20261128001")["admin_sync_status"] == "unsynced",
-      "init 之后新插入的合同默认 unsynced（迁移只跑一次）")
+      "init 之后新插入的合同默认 unsynced（归位 UPDATE 不影响新行）")
 
 r1 = store.sync_to_admin("20261128001")
 check(r1 and r1["admin_sync_status"] == "synced" and r1["admin_synced_at"], "同步：unsynced → synced，落同步时间")

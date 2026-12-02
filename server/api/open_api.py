@@ -36,7 +36,6 @@ router = APIRouter(prefix="/api/open", dependencies=[Depends(_guard)])
 # 对外可见起始日（含当天）：只对外提供 2026-11-22 及以后生成的合同。
 # 历史单不对外——对外接口的 key 是全局共享的，收敛可见范围即收敛客户隐私暴露面。
 # 要放开更早历史，只改 store.VISIBLE_FROM 这一处；比较取 created_at 的 YYYY-MM-DD 部分。
-# （2026-11-28 迁到 store：首次加 admin_sync_status 的存量迁移要引用同一日期）
 VISIBLE_FROM = store.VISIBLE_FROM
 
 
@@ -53,10 +52,11 @@ def _gen(no: str, allow_sample: bool = False, require_synced: bool = True) -> di
     if rec.get("is_sample") and not allow_sample:
         raise HTTPException(404, "合同不存在")
     # 未同步＝线下合同（2026-11-28）：对外/小程序统一按「不存在」处理，不暴露编号是否存在。
-    # 工作台内部接口（/api/download/{no}、资料管理、同步）自行取数，不受此限；
-    # 历史存量已由首次加列的迁移补标 synced，正常不会命中这里。
+    # 工作台内部接口（/api/download/{no}、资料管理、同步）自行取数，不受此限。
+    # 严格口径（2026-12-02）：只有显式 'synced'（工作台点过同步）算在线，
+    # NULL/空一律线下，不再兜底成 synced。
     if require_synced and not rec.get("is_sample") \
-            and (rec.get("admin_sync_status") or "synced") != "synced":
+            and rec.get("admin_sync_status") != "synced":
         raise HTTPException(404, "合同不存在")
     return rec
 
@@ -248,7 +248,7 @@ def list_contracts(client: str | None = None, type: str | None = None, limit: in
         "no": r["no"], "type": r["type"], "client": r["client"], "mode": r["mode"],
         "currency": r["currency"], "filename": r["filename"], "created_at": r["created_at"],
         "review_status": r.get("review_status") or "",
-        "admin_sync_status": r.get("admin_sync_status") or "synced",
+        "admin_sync_status": r.get("admin_sync_status") or "unsynced",
         "admin_synced_at": r.get("admin_synced_at") or "",
         "signed": bool(r.get("signed_path")), "signed_at": r.get("signed_at") or "",
     } for r in rows]}

@@ -17,9 +17,9 @@ DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 OUT_DIR = os.path.join(DATA_DIR, "out")
 DB_PATH = os.path.join(DATA_DIR, "contracts.db")
 
-# 对外可见起始日（含当天）。原定义在 open_api，2026-11-28 迁到这里：
-# 首次加 admin_sync_status 列时的存量迁移要按它圈定「补标 synced」的范围，
-# store 不能反向 import open_api；open_api 改为从这里取值，语义不变。
+# 对外可见起始日（含当天）。原定义在 open_api，2026-11-28 迁到这里（store 不能
+# 反向 import open_api；open_api 改为从这里取值，语义不变）。
+# 对外接口/小程序列表按 created_at 日期部分用它圈定可见范围。
 VISIBLE_FROM = "2026-11-22"
 
 _lock = threading.Lock()
@@ -88,16 +88,19 @@ def init():
         except Exception:
             pass  # 列已存在
         # 在线合同同步（2026-11-28）：unsynced=线下合同（打印现场签），synced=已进小程序管理员端。
-        # 首次加列＝存量迁移（方案 8.1）：已签合同与可见起始日后的旧单补标 synced，
-        # 保证改造上线后历史分享链接不失效；之后新生成的合同默认 unsynced。
-        # 注意 UPDATE 必须跟在成功的 ALTER 之后，靠 ALTER 失败保证只执行一次。
+        # 严格口径（2026-12-02 她定稿）：存量一律线下——只有上线后生成、且在工作台点过
+        # 「同步给管理员」的才算线上。首次加列不再补标 synced；启动时常驻一条幂等归位
+        # UPDATE：把早期 8.1 迁移补标的旧行（synced 但无同步时间）翻回 unsynced，
+        # 手动同步的行带 admin_synced_at 不受影响——部署即生效，无需手工修数。
         try:
             c.execute("ALTER TABLE gens ADD COLUMN admin_sync_status TEXT DEFAULT 'unsynced'")
-            c.execute("UPDATE gens SET admin_sync_status='synced' "
-                      "WHERE COALESCE(signed_path,'')<>'' OR substr(created_at,1,10)>=?",
-                      (VISIBLE_FROM,))
         except Exception:
             pass  # 列已存在
+        try:
+            c.execute("UPDATE gens SET admin_sync_status='unsynced' "
+                      "WHERE admin_sync_status='synced' AND COALESCE(admin_synced_at,'')=''")
+        except Exception:
+            pass
         try:
             c.execute("ALTER TABLE gens ADD COLUMN admin_synced_at TEXT DEFAULT ''")
         except Exception:
@@ -386,8 +389,9 @@ def contracts_query(date_from: str = "", date_to: str = "", client: str = "",
     """
     where, args = ["status='ok'", "COALESCE(is_sample,0)=0"], []
     if only_synced:
-        # 存量迁移把历史可见单都补标过 synced，这里 COALESCE 只兜底异常空值
-        where.append("COALESCE(admin_sync_status,'synced')='synced'")
+        # 严格口径（2026-12-02）：只有显式点过「同步给管理员」的行才算在线；
+        # NULL/空一律按线下处理，不兜底成 synced
+        where.append("admin_sync_status='synced'")
     if date_from:
         where.append("date(created_at) >= date(?)")
         args.append(date_from)
