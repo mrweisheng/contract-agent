@@ -500,23 +500,8 @@ def get_history():
 
 
 def _contract_amount(rec: dict):
-    """合同总额：从生成时存档的 form.json 取（卖车/收车＝total_price，其余＝total_fee）。
-    旧单没有存档或金额缺失时返回 None，前端显示「—」。"""
-    fn = rec.get("filename") or ""
-    if not fn:
-        return None
-    path = os.path.join(store.OUT_DIR, fn.rsplit(".docx", 1)[0] + ".form.json")
-    try:
-        with open(path, encoding="utf-8") as fh:
-            form = (json.load(fh) or {}).get("form") or {}
-    except Exception:
-        return None
-    raw = form.get("total_price") if rec.get("type") in ("car", "car_buy") else form.get("total_fee")
-    try:
-        n = int(float(raw))
-    except Exception:
-        return None
-    return n if n > 0 else None
+    """合同总额：统一走 store.contract_amount（form.json 存档，列表共用）。"""
+    return store.contract_amount(rec)
 
 
 @router.get("/contracts")

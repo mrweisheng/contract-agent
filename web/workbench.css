@@ -1407,3 +1407,8 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
            border-radius: 99px; padding: 4px 10px; font-size: 11px; }
 .dw-chip:hover { border-color: var(--bad); }
 .dw-chip.on { background: var(--bad); color: #fff; }
+
+/* —— 業務識別（2026-12-03）：色帶 + 圖標芯片，與小程序列表卡同一套配色 —— */
+.ct-card .c-bizband { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; display: block; }
+.ct-card .c-bizic { flex: none; width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line-soft, #e8e2d7);
+                    display: grid; place-items: center; font-size: 18px; }

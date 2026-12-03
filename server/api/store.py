@@ -8,6 +8,7 @@
   从根上关闭"取号到落库之间几十秒生成窗口"的并发重复。
 """
 import contextlib
+import json
 import os
 import sqlite3
 import threading
@@ -461,6 +462,25 @@ def set_signed(no: str, signed_path: str):
     with _lock, _conn() as c:
         c.execute("UPDATE gens SET signed_path=?, signed_at=? WHERE no=?",
                   (signed_path, _now(), no))
+
+
+def contract_amount(rec: dict):
+    """合同總額：從生成時存檔的 form.json 取（賣車/收車＝total_price，其餘＝total_fee）。
+    舊單沒有存檔或金額缺失時返回 None。工作台列表與小程序「我的合同」列表共用。"""
+    fn = rec.get("filename") or ""
+    if not fn:
+        return None
+    path = os.path.join(OUT_DIR, fn.rsplit(".docx", 1)[0] + ".form.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            form = (json.load(fh) or {}).get("form") or {}
+    except Exception:
+        return None
+    raw = form.get("total_price") if rec.get("type") in ("car", "car_buy") else form.get("total_fee")
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return None
 
 
 def reset_signed(no: str) -> bool:

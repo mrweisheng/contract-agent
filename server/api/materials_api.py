@@ -160,6 +160,35 @@ def _derive_doc_status(items: list, submitted: bool) -> str:
     return "reviewing"
 
 
+def doc_progress_bulk(nos: list) -> dict:
+    """必填（非按需）资料项的齐备进度：{no: {"done": x, "total": y}}。
+    供小程序列表卡的资料进度点（done=已满足的必填数，口径与提交校验一致）。"""
+    nos = [n for n in dict.fromkeys(nos or []) if n]
+    if not nos:
+        return {}
+    marks = ",".join("?" * len(nos))
+    with store._conn() as c:
+        rows = c.execute(
+            f"SELECT gen_no,kind,required,conditional,min_photos,files,value "
+            f"FROM doc_items WHERE gen_no IN ({marks})", nos).fetchall()
+    grouped: dict = {}
+    for r in rows:
+        grouped.setdefault(r["gen_no"], []).append(dict(r))
+    out = {}
+    for no in nos:
+        req = [i for i in grouped.get(no, [])
+               if i.get("required") and not i.get("conditional")]
+        done = 0
+        for i in req:
+            if i.get("kind") == "info":
+                if (i.get("value") or "").strip():
+                    done += 1
+            elif len(json.loads(i.get("files") or "[]")) >= int(i.get("min_photos") or 1):
+                done += 1
+        out[no] = {"done": done, "total": len(req)}
+    return out
+
+
 def doc_status_bulk(nos: list) -> dict:
     """批量推导合同资料状态：供合同列表/详情接口附带 doc_status，避免 N+1 查询。"""
     nos = [n for n in dict.fromkeys(nos or []) if n]

@@ -1729,6 +1729,14 @@ const app = createApp({
       try { localStorage.setItem("hx.ct.channel", ct.channel); } catch {}
     }
     // 卡片左缘色条：线下=灰 / 待签=琥珀 / 已签=绿 / 需补正=红——先于文字传达状态
+    // 業務識別（2026-12-03）：圖標芯片 + 色帶，與小程序列表卡同一套配色
+    const BIZ_META = {
+      car: { ic: "🚗", band: "#0e9f6e" }, car_buy: { ic: "🚙", band: "#0f766e" },
+      transfer_gx: { ic: "🔄", band: "#2f7fd6" }, transfer_ns: { ic: "🔄", band: "#2f7fd6" },
+      new_port: { ic: "🛂", band: "#8b5cf6" }, immigration: { ic: "🎓", band: "#d97706" },
+    };
+    function bizBand(h) { return (BIZ_META[h.type] || {}).band || "#b98f3e"; }
+    function bizIc(h) { return (BIZ_META[h.type] || {}).ic || "📄"; }
     function ctSpine(h) {
       if (!ctIsSynced(h)) return "st-offline";
       if (h.doc_status === "correction") return "st-correct";
@@ -2709,6 +2717,7 @@ const app = createApp({
       ctResetTarget, ctResetting, ctAskReset, ctAskResetByNo, ctCancelReset, ctConfirmReset,
       ctCleanTarget, ctCleaning, ctAskClean, ctCancelClean, ctConfirmClean,
       ctIsSynced, ctSetChannel, ctChCounts, ctSpine, ctDoc, ctAskSync, gbAskSync, ctCancelSync,
+      bizBand, bizIc,
       ctConfirmSync, ctSyncTarget, ctSyncing, dw, dwGroups, dwDoc, dwOpen, dwClose, dwFileUrl,
       dwReview, dwPickUpload, dwOnFile, dwSaveInfo, dwStText, dwStCls, dwFileInput,
       DW_RJ_TPLS, dwMarked, dwSel, dwPickPhoto, dwMarkStart, dwMarkTargetName, dwMarkConfirm,
@@ -2807,7 +2816,9 @@ const app = createApp({
         <div class="ct-loading" v-else-if="ct.loading"><span class="spin dark"></span> 查询中…</div>
         <div class="ct-grid" v-else-if="ctItems.length && ct.view === 'card'">
           <article class="ct-card" :class="ctSpine(h)" v-for="h in ctItems" :key="h.no">
+            <span class="c-bizband" :style="{ background: bizBand(h) }"></span>
             <div class="c-row1">
+              <span class="c-bizic" :style="{ background: bizBand(h) + '1f' }">{{ bizIc(h) }}</span>
               <div class="c-client">{{ h.client || '—' }}<span class="c-biz">{{ h.type_label || '—' }}</span></div>
               <div class="c-amount" :class="{ empty: !h.amount }">
                 <div class="c-amt-num" v-if="h.amount"><small>{{ h.currency === 'CNY' ? '¥' : 'HK$' }}</small>{{ commas(h.amount) }}</div>
