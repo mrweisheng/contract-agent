@@ -1822,6 +1822,34 @@ const app = createApp({
         ctResetting.value = false;
       }
     }
+    /* ---------- 清理測試痕跡（2026-12-03，在線合同重測用）：撤銷簽署+清辦理資料 ---------- */
+    const ctCleanTarget = ref(null);
+    const ctCleaning = ref(false);
+    function ctAskClean(h) {
+      if (!h || !ctIsSynced(h)) return;
+      ctCleanTarget.value = h;
+    }
+    function ctCancelClean() { if (!ctCleaning.value) ctCleanTarget.value = null; }
+    async function ctConfirmClean() {
+      const h = ctCleanTarget.value;
+      if (!h || ctCleaning.value) return;
+      ctCleaning.value = true;
+      try {
+        const r = await fetch("/api/contracts/" + encodeURIComponent(h.no) + "/reset-test-traces",
+                              { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+        const no = h.no;
+        ctSig.value = null;
+        ctCleanTarget.value = null;
+        toast("已清理測試痕跡 · " + no + " 恢復待簽署");
+        await ctFetch();
+      } catch (e) {
+        toast("清理失敗：" + (e.message || e), "error");
+      } finally {
+        ctCleaning.value = false;
+      }
+    }
     // 本地自然日加减（不走 UTC，避免东八区凌晨算成前一天）
     function ctDayShift(n) {
       const [y, m, d] = todayISO().split("-").map(Number);
@@ -2679,6 +2707,7 @@ const app = createApp({
       ctItems, ctCounts, ctSetView, ctSetStatus, ctSigUrl, ctShortTime, ctPhone,
       ctNickFallback, ctCopyPhone, ctSig, ctOpenSig, ctCloseSig, CT_TABS,
       ctResetTarget, ctResetting, ctAskReset, ctAskResetByNo, ctCancelReset, ctConfirmReset,
+      ctCleanTarget, ctCleaning, ctAskClean, ctCancelClean, ctConfirmClean,
       ctIsSynced, ctSetChannel, ctChCounts, ctSpine, ctDoc, ctAskSync, gbAskSync, ctCancelSync,
       ctConfirmSync, ctSyncTarget, ctSyncing, dw, dwGroups, dwDoc, dwOpen, dwClose, dwFileUrl,
       dwReview, dwPickUpload, dwOnFile, dwSaveInfo, dwStText, dwStCls, dwFileInput,
@@ -2820,6 +2849,8 @@ const app = createApp({
               <button class="btn sm ghost" :disabled="pdfBusy" @click="ctPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button>
               <button v-if="h.signed" class="btn sm ghost ct-row-reset" @click="ctAskReset(h)"
                       title="重置签署：清除已签状态并解绑微信用户，可重新分享签署">重置签署</button>
+              <button v-if="ctIsSynced(h)" class="btn sm ghost ct-row-clean" @click="ctAskClean(h)"
+                      title="清理测试痕迹：撤销签署并清空办理资料，恢复待签署（重测用）">清理测试</button>
             </div>
           </article>
         </div>
@@ -2869,6 +2900,8 @@ const app = createApp({
                 <button class="btn sm ghost" :disabled="pdfBusy" @click="ctPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button>
                 <button v-if="h.signed" class="btn sm ghost ct-row-reset" @click="ctAskReset(h)"
                         title="重置签署：清除已签状态并解绑微信用户，可重新分享签署">重置签署</button>
+                <button v-if="ctIsSynced(h)" class="btn sm ghost ct-row-clean" @click="ctAskClean(h)"
+                        title="清理测试痕迹：撤销签署并清空办理资料，恢复待签署（重测用）">清理测试</button>
               </td>
             </tr>
           </tbody>
@@ -4042,6 +4075,29 @@ const app = createApp({
           <button class="btn ghost" @click="ctCancelReset()" :disabled="ctResetting">取消</button>
           <button class="btn accent" @click="ctConfirmReset()" :disabled="ctResetting">
             <span v-if="ctResetting" class="spin light"></span>{{ ctResetting ? '重置中…' : '确认重置' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-mask" v-if="ctCleanTarget" @click.self="ctCancelClean()">
+      <div class="modal-card ct-resetcard">
+        <div class="modal-head"><h3>清理测试痕迹？</h3></div>
+        <div class="modal-body">
+          <div class="note">
+            在线合同 <b>{{ ctCleanTarget.no }}</b> · {{ ctCleanTarget.client || '—' }}
+          </div>
+          <ul class="ct-reset-list">
+            <li>撤销签署：清「已签」标记、解绑微信账号（已签 Word 与签名图留档备份）</li>
+            <li>清空办理资料：全部清单条目、已上传照片、提交时间一并删除</li>
+            <li>合同正文与编号不动，恢复到刚生成待签署状态，可重新走完整流程</li>
+            <li>仅供测试使用：请勿对已交付的真实合同操作</li>
+          </ul>
+        </div>
+        <div class="modal-foot">
+          <button class="btn ghost" @click="ctCancelClean()" :disabled="ctCleaning">取消</button>
+          <button class="btn accent" @click="ctConfirmClean()" :disabled="ctCleaning">
+            <span v-if="ctCleaning" class="spin light"></span>{{ ctCleaning ? '清理中…' : '确认清理' }}
           </button>
         </div>
       </div>

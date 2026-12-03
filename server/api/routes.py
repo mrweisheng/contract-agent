@@ -633,6 +633,25 @@ def reset_contract_signature(no: str):
     return {"ok": True, "no": no, "backup": [os.path.basename(dst) for _, dst in moved]}
 
 
+@router.post("/contracts/{no}/reset-test-traces")
+def reset_test_traces(no: str):
+    """管理端測試輔助（2026-12-03）：在線合同一鍵清理測試痕跡，恢復到剛生成待簽署——
+    撤銷簽署（「-已簽.docx」「-簽名.png」照舊留檔備份）＋ 清辦理資料
+    （doc_items、已傳照片、doc_submitted_at）。原合同與編號不動。"""
+    rec = store.get_gen(no)
+    if not rec or rec.get("status") != "ok" or rec.get("is_sample"):
+        raise HTTPException(404, "合同不存在")
+    from . import materials_api
+    doc_files = materials_api.clear_uploads_dir(no)
+    doc_cleared = store.clear_doc_traces(no)
+    signature_reset = False
+    if rec.get("signed_path"):
+        reset_contract_signature(no)   # 簽署檔案留檔備份；失敗會自行拋錯
+        signature_reset = True
+    return {"ok": True, "no": no, "signature_reset": signature_reset,
+            "doc_items_cleared": doc_cleared, "doc_files_removed": doc_files}
+
+
 # ==================== 收款结算单（独立轻流程，不接合同/编号） ====================
 
 class SettlementParseReq(BaseModel):

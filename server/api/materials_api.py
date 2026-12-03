@@ -40,6 +40,25 @@ def _doc_dir(no: str) -> str:
     return os.path.join(store.DATA_DIR, "uploads", "docs", no)
 
 
+def clear_uploads_dir(no: str) -> int:
+    """刪除該合同全部資料照片（清理測試痕跡用），返回刪除的文件數。"""
+    d = _doc_dir(no)
+    if not os.path.isdir(d):
+        return 0
+    n = 0
+    for f in os.listdir(d):
+        try:
+            os.remove(os.path.join(d, f))
+            n += 1
+        except OSError:
+            pass
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+    return n
+
+
 # ---------- 资料清单模板（按业务类型；文案面向香港客户，直接以繁体下发） ----------
 # 依据公司对外物料核实（2026-11-28）：
 # - 卖车（购买车辆）：4 必填 + 公司 BR/CR 按需；代买保险走单独协议，不在资料清单内；

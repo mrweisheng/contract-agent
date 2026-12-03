@@ -578,6 +578,17 @@ def set_doc_submitted(no: str):
         c.execute("UPDATE gens SET doc_submitted_at=? WHERE no=?", (_now(), no))
 
 
+def clear_doc_traces(no: str) -> bool:
+    """清理測試痕跡（管理端重測用）：刪全部 doc_items 並清 doc_submitted_at。
+    返回是否有提交標記被清（doc_items 無條件刪，照片目錄由調用方清理）。"""
+    with _lock, _conn() as c:
+        c.execute("DELETE FROM doc_items WHERE gen_no=?", (no,))
+        cur = c.execute(
+            "UPDATE gens SET doc_submitted_at='' WHERE no=? AND COALESCE(doc_submitted_at,'')<>''",
+            (no,))
+        return cur.rowcount > 0
+
+
 # ---------- 小程序用户（微信一键登录 2026-11-20） ----------
 
 def user_upsert_by_openid(openid: str, unionid: str = "") -> dict:
