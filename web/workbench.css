@@ -1412,3 +1412,10 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
 .ct-card .c-bizband { position: absolute; left: 0; top: 0; bottom: 0; width: 4px; display: block; }
 .ct-card .c-bizic { flex: none; width: 36px; height: 36px; border-radius: 9px; border: 1px solid var(--line-soft, #e8e2d7);
                     display: grid; place-items: center; font-size: 18px; }
+
+/* —— 卡片標題層級修正（2026-12-03）：業務名做主標題、客戶做次行 —— */
+.ct-card .c-hgroup { flex: 1; min-width: 0; }
+.ct-card .c-title { font-size: 16px; font-weight: 700; color: #1f2d26; line-height: 1.35; }
+.ct-card .c-client { flex: none; font-size: 12px; font-weight: 400; color: var(--muted, #8a8276);
+                     margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-card .c-bizic { margin-right: 2px; }

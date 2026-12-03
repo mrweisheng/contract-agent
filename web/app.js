@@ -2819,7 +2819,10 @@ const app = createApp({
             <span class="c-bizband" :style="{ background: bizBand(h) }"></span>
             <div class="c-row1">
               <span class="c-bizic" :style="{ background: bizBand(h) + '1f' }">{{ bizIc(h) }}</span>
-              <div class="c-client">{{ h.client || '—' }}<span class="c-biz">{{ h.type_label || '—' }}</span></div>
+              <div class="c-hgroup">
+                <div class="c-title">{{ h.type_label || '—' }}</div>
+                <div class="c-client">客戶：{{ h.client || '—' }}</div>
+              </div>
               <div class="c-amount" :class="{ empty: !h.amount }">
                 <div class="c-amt-num" v-if="h.amount"><small>{{ h.currency === 'CNY' ? '¥' : 'HK$' }}</small>{{ commas(h.amount) }}</div>
                 <div class="c-amt-num" v-else>—</div>
