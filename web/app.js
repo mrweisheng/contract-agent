@@ -2820,7 +2820,10 @@ const app = createApp({
             <div class="c-row1">
               <span class="c-bizic" :style="{ background: bizBand(h) + '1f' }">{{ bizIc(h) }}</span>
               <div class="c-hgroup">
-                <div class="c-title">{{ h.type_label || '—' }}</div>
+                <div class="c-title">{{ (h.type_label || '—').split('（')[0] }}</div>
+                <div class="c-facts" v-if="h.key_facts && h.key_facts.length">
+                  <span class="c-fact" v-for="(f, i) in h.key_facts" :key="i">{{ f }}</span>
+                </div>
                 <div class="c-client">客戶：{{ h.client || '—' }}</div>
               </div>
               <div class="c-amount" :class="{ empty: !h.amount }">

@@ -464,23 +464,34 @@ def set_signed(no: str, signed_path: str):
                   (signed_path, _now(), no))
 
 
-def contract_amount(rec: dict):
-    """合同總額：從生成時存檔的 form.json 取（賣車/收車＝total_price，其餘＝total_fee）。
-    舊單沒有存檔或金額缺失時返回 None。工作台列表與小程序「我的合同」列表共用。"""
+def contract_brief(rec: dict) -> dict:
+    """合同關鍵摘要（讀一次 form.json）：金額 + 業務關鍵標識（車牌/車型/口岸/申請人）。
+    工作台列表與小程序「我的合同」列表共用；舊單無存檔時各字段為空。"""
+    out = {"amount": None, "plate": "", "model": "", "port": "", "lead": ""}
     fn = rec.get("filename") or ""
     if not fn:
-        return None
+        return out
     path = os.path.join(OUT_DIR, fn.rsplit(".docx", 1)[0] + ".form.json")
     try:
         with open(path, encoding="utf-8") as fh:
             form = (json.load(fh) or {}).get("form") or {}
     except Exception:
-        return None
+        return out
     raw = form.get("total_price") if rec.get("type") in ("car", "car_buy") else form.get("total_fee")
     try:
-        return int(float(raw))
+        out["amount"] = int(float(raw))
     except (TypeError, ValueError):
-        return None
+        pass
+    out["plate"] = str(form.get("plate") or "").strip()
+    out["model"] = str(form.get("model") or "").strip()
+    out["port"] = str(form.get("port") or "").strip()
+    out["lead"] = str(form.get("lead_applicant") or "").strip()
+    return out
+
+
+def contract_amount(rec: dict):
+    """合同總額：见 contract_brief（金額字段）。工作台列表與小程序「我的合同」列表共用。"""
+    return contract_brief(rec)["amount"]
 
 
 def reset_signed(no: str) -> bool:

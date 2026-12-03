@@ -500,8 +500,30 @@ def get_history():
 
 
 def _contract_amount(rec: dict):
-    """合同总额：统一走 store.contract_amount（form.json 存档，列表共用）。"""
-    return store.contract_amount(rec)
+    """合同总额：统一走 store.contract_brief（form.json 存档，列表共用）。"""
+    return store.contract_brief(rec)["amount"]
+
+
+def _contract_key_facts(type_key: str, brief: dict) -> list:
+    """业务关键标识（2026-12-03）：卡片 chips 用——认单靠车牌/口岸，不靠业务名。
+    卖车/收车=车牌+车型；过户=现牌号码；新办=口岸+牌号；高才=主申请人。"""
+    facts = []
+    if type_key == "new_port":
+        if brief.get("port"):
+            facts.append(brief["port"])
+        if brief.get("plate"):
+            facts.append(brief["plate"])
+    elif type_key in ("car", "car_buy"):
+        if brief.get("plate"):
+            facts.append(brief["plate"])
+        if brief.get("model"):
+            facts.append(brief["model"])
+    elif type_key in ("transfer_gx", "transfer_ns"):
+        if brief.get("plate"):
+            facts.append(brief["plate"])
+    elif type_key == "immigration" and brief.get("lead"):
+        facts.append("主申請人 " + brief["lead"])
+    return facts
 
 
 @router.get("/contracts")
@@ -527,12 +549,14 @@ def list_contracts(date_from: str = "", date_to: str = "", client: str = "",
             label = get_type(r["type"]).get("label") or r["type"]
         except Exception:
             label = r["type"]
+        brief = store.contract_brief(r)   # 一次讀 form.json：金額+關鍵標識共用
         items.append({
             "no": r["no"],
             "type": r["type"], "type_label": label,
             "client": r["client"] or "",
             "currency": r["currency"] or "",
-            "amount": _contract_amount(r),
+            "amount": brief["amount"],
+            "key_facts": _contract_key_facts(r["type"], brief),
             "created_at": r["created_at"] or "",
             "review_status": r.get("review_status") or "",
             # 在线/线下（2026-11-28）：unsynced=线下合同，synced=已进小程序管理员端

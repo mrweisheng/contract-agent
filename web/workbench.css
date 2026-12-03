@@ -1419,3 +1419,11 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
 .ct-card .c-client { flex: none; font-size: 12px; font-weight: 400; color: var(--muted, #8a8276);
                      margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ct-card .c-bizic { margin-right: 2px; }
+
+/* —— 業務關鍵標識 chips（2026-12-03 第二輪）：車牌/車型/口岸/申請人 —— */
+.ct-card .c-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-card .c-facts { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 5px; }
+.ct-card .c-fact { font-size: 12px; font-weight: 700; color: #4d5a52; background: #f0ede4;
+                   border: 1px solid #e3ddcf; border-radius: 6px; padding: 2px 8px;
+                   font-variant-numeric: tabular-nums; letter-spacing: .3px; white-space: nowrap; }
+.ct-card .c-facts + .c-client { margin-top: 5px; }

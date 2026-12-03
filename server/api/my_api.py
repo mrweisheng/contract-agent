@@ -66,6 +66,7 @@ def my_contracts(user: dict = Depends(_current_user), limit: int = 100):
         total, rows = store.contracts_by_user(user["id"], limit)
     doc_stats = materials_api.doc_status_bulk([r["no"] for r in rows])
     doc_progress = materials_api.doc_progress_bulk([r["no"] for r in rows])
+    from .routes import _contract_key_facts
     return {"total": total, "items": [{
         "no": r["no"],
         "type": r["type"], "type_label": _label(r["type"]),
@@ -75,6 +76,8 @@ def my_contracts(user: dict = Depends(_current_user), limit: int = 100):
         "created_at": r["created_at"] or "",
         # 合同总额（form.json 存档取值，工作台同款）：列表卡金额展示用
         "amount": store.contract_amount(r),
+        # 业务关键标识（车牌/车型/口岸）：列表卡 chips 展示
+        "key_facts": _contract_key_facts(r["type"], store.contract_brief(r)),
         # 必填资料齐备进度（列表卡进度点）：done=已满足必填数，total=必填总数
         "doc_total": (doc_progress.get(r["no"]) or {}).get("total", 0),
         "doc_done": (doc_progress.get(r["no"]) or {}).get("done", 0),
