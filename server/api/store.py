@@ -187,8 +187,18 @@ def init():
             reject_reason TEXT DEFAULT '',
             uploaded_by TEXT DEFAULT '',
             uploaded_at TEXT DEFAULT '',
-            reviewed_at TEXT DEFAULT ''
+            reviewed_at TEXT DEFAULT '',
+            file_marks TEXT DEFAULT '[]'
         )""")
+        # 圖級退回標記（2026-12-03）：file_marks 與 files 逐位對齊的 JSON 數組，
+        # 每位 null=該張無標記，{"status":"rejected","reason","by","at"}=該張需重拍。
+        # 退回粒度從「項」細化到「張」：經辦在工作台逐張標記（review 帶 file_idx）。
+        # 項級退回（review 不帶 file_idx）不寫標記，歷史語義零變化——老版小程序的
+        # 「刪舊照重傳→回待核驗」流程完全不受影響。
+        try:
+            c.execute("ALTER TABLE doc_items ADD COLUMN file_marks TEXT DEFAULT '[]'")
+        except Exception:
+            pass  # 列已存在
         # 電子收據（2026-11-26）：与合同流水**完全隔离**的独立表。
         # 不复用 gens —— gens 是合同总表，合同管理页直接全表查，发票混进去会污染列表与统计。
         # 号段独立：六位流水，**不使用数字 4 与 7**（香港讳 4「死」、7「执笠」，与楼宇无 4 楼同理），

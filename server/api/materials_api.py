@@ -225,6 +225,7 @@ def _item_public(it: dict) -> dict:
         "person_role": it.get("person_role") or "customer",
         "status": it.get("status") or "missing",
         "files": json.loads(it.get("files") or "[]"),
+        "file_marks": _marks_load(it),   # 圖級退回標記（2026-12-03）：與 files 逐位對齊
         "value": it.get("value") or "",
         "reject_reason": it.get("reject_reason") or "",
         "uploaded_by": it.get("uploaded_by") or "",
@@ -257,10 +258,53 @@ def _save_item(it: dict) -> dict:
     with store._lock, store._conn() as c:
         c.execute(
             "UPDATE doc_items SET status=?,files=?,value=?,reject_reason=?,uploaded_by=?,"
-            "uploaded_at=?,reviewed_at=? WHERE id=?",
+            "uploaded_at=?,reviewed_at=?,file_marks=? WHERE id=?",
             (it["status"], it["files"], it["value"], it["reject_reason"],
-             it["uploaded_by"], it["uploaded_at"], it["reviewed_at"], it["id"]))
+             it["uploaded_by"], it["uploaded_at"], it["reviewed_at"],
+             it.get("file_marks") or "[]", it["id"]))
     return _get_item_or_404(it["gen_no"], it["id"])
+
+
+# ---------- 圖級退回標記（2026-12-03，與 files 逐位對齊） ----------
+
+def _marks_load(it: dict) -> list:
+    """file_marks → 與 files 等長的數組（缺位補 null）；舊數據/髒數據安全歸零。"""
+    try:
+        marks = json.loads(it.get("file_marks") or "[]")
+    except Exception:
+        marks = []
+    if not isinstance(marks, list):
+        marks = []
+    files = json.loads(it.get("files") or "[]")
+    if len(marks) < len(files):
+        marks += [None] * (len(files) - len(marks))
+    return marks[:len(files)]
+
+
+def _marks_save(it: dict, marks: list):
+    """全部無標記時歸一為空數組，避免數組無限增長。"""
+    it["file_marks"] = json.dumps(marks if any(marks) else [], ensure_ascii=False)
+
+
+def _marked_reasons(marks: list) -> list:
+    return [m.get("reason", "") for m in marks if isinstance(m, dict) and m.get("status") == "rejected"]
+
+
+def _apply_marks_state(it: dict) -> dict:
+    """按剩餘標記回寫項狀態：仍有需重拍標記 → rejected（原因=各標記原文拼接）；
+    全清 → 走原有草稿/核驗口徑（已提交合同回 pending，草稿期 uploaded）。"""
+    marks = _marks_load(it)
+    reasons = _marked_reasons(marks)
+    if reasons:
+        it["status"] = "rejected"
+        it["reject_reason"] = "；".join(dict.fromkeys(reasons))[:200]
+    else:
+        _marks_save(it, marks)
+        submitted = bool((store.get_gen(it["gen_no"]) or {}).get("doc_submitted_at"))
+        if it["status"] == "rejected":
+            it["status"] = "pending" if submitted else "uploaded"
+        it["reject_reason"] = ""
+    return it
 
 
 def _process_image(raw: bytes) -> bytes:
@@ -283,16 +327,37 @@ def _process_image(raw: bytes) -> bytes:
     return out.getvalue()
 
 
-def _store_upload(it: dict, raw: bytes, by: str) -> dict:
-    """处理并落盘一张照片，追加到 files；返回更新后的资料项。"""
+def _store_upload(it: dict, raw: bytes, by: str, replace_idx: int = -1) -> dict:
+    """处理并落盘一张照片；replace_idx>=0 时原位替换被标记的那张（圖級退回的
+    「一键替换」语义：新图顶掉旧图槽位、清除该张标记，其余标记与文件不动）。"""
+    marks = _marks_load(it)
+    files = json.loads(it.get("files") or "[]")
+    if replace_idx >= 0:
+        if replace_idx >= len(files):
+            raise HTTPException(404, "照片不存在")
+        if not (isinstance(marks[replace_idx], dict) and marks[replace_idx].get("status") == "rejected"):
+            raise HTTPException(422, "此張未被標記需重拍，請直接上傳新照片")
     jpg = _process_image(raw)
     d = _doc_dir(it["gen_no"])
     os.makedirs(d, exist_ok=True)
     fname = f"{it['id']}_{int(time.time() * 1000)}.jpg"
     with open(os.path.join(d, fname), "wb") as fh:
         fh.write(jpg)
-    files = json.loads(it.get("files") or "[]")
-    files.append(f"uploads/docs/{it['gen_no']}/{fname}")
+    rel = f"uploads/docs/{it['gen_no']}/{fname}"
+    if replace_idx >= 0:
+        old = files[replace_idx]
+        files[replace_idx] = rel
+        it["files"] = json.dumps(files, ensure_ascii=False)
+        marks[replace_idx] = None
+        _marks_save(it, marks)
+        try:
+            os.remove(os.path.join(store.DATA_DIR, old))
+        except OSError:
+            pass  # 旧图盘上已缺失不阻塞替换
+        it["uploaded_by"] = by
+        it["uploaded_at"] = store._now()
+        return _save_item(_apply_marks_state(it))
+    files.append(rel)
     it["files"] = json.dumps(files, ensure_ascii=False)
     # 提交前的新上传是草稿（uploaded）；已提交合同的新上传/退回重传直接进核验（pending）
     submitted = bool((store.get_gen(it["gen_no"]) or {}).get("doc_submitted_at"))
@@ -300,14 +365,19 @@ def _store_upload(it: dict, raw: bytes, by: str) -> dict:
     it["reject_reason"] = ""   # 重传即重新核验，旧退回原因清掉
     it["uploaded_by"] = by
     it["uploaded_at"] = store._now()
-    return _save_item(it)
+    # 帶圖級標記的項：追加上傳不清退回——仍有標記就保持 rejected，等全部替換完才回核驗
+    return _save_item(_apply_marks_state(it) if any(marks) else it)
 
 
 def _delete_file(it: dict, idx: int) -> dict:
+    marks = _marks_load(it)
     files = json.loads(it.get("files") or "[]")
     if idx < 0 or idx >= len(files):
         raise HTTPException(404, "照片不存在")
     rel = files.pop(idx)
+    if idx < len(marks):
+        marks.pop(idx)
+    _marks_save(it, marks)
     try:
         os.remove(os.path.join(store.DATA_DIR, rel))
     except OSError:
@@ -315,6 +385,8 @@ def _delete_file(it: dict, idx: int) -> dict:
     it["files"] = json.dumps(files, ensure_ascii=False)
     if it["status"] == "uploaded" and not files:
         it["status"] = "missing"
+    if any(marks):
+        return _save_item(_apply_marks_state(it))
     return _save_item(it)
 
 
@@ -340,20 +412,24 @@ def my_materials(no: str, user: dict = Depends(_current_user)):
 
 @router.post("/api/users/me/contracts/{no}/materials/{item_id}/upload")
 def my_upload(no: str, item_id: int, file: UploadFile = File(...),
-              user: dict = Depends(_current_user)):
-    """上传一张照片（multipart 字段 file）。仅已签署合同；待核验/已核验的项锁定。"""
+              user: dict = Depends(_current_user), replace_idx: int = -1):
+    """上传一张照片（multipart 字段 file）。仅已签署合同；待核验/已核验的项锁定。
+    replace_idx>=0：原位替換該張（僅限被圖級退回標記的圖，2026-12-03）。
+    user 在前 replace_idx 在後：保持既有位置調用（腳本/測試直呼）兼容。"""
     rec = _mine_rec(no, user)
     if not rec.get("signed_path"):
         raise HTTPException(403, "合同尚未签署，暂不能提交资料")
     it = _get_item_or_404(no, item_id)
-    if it["status"] == "pending":
+    if it["status"] == "pending" and replace_idx < 0:
         raise HTTPException(422, "该资料正在审核中，如需修改请先联系公司")
     if it["status"] == "approved":
         raise HTTPException(422, "该资料已核验通过，不能修改")
     raw = file.file.read() if hasattr(file, "file") else b""
-    it = _store_upload(it, raw, f"user:{user['id']}")
+    it = _store_upload(it, raw, f"user:{user['id']}", replace_idx)
     store.user_mark_doc_consent(user["id"])
-    return {"ok": True, "item": _item_public(it)}
+    submitted = bool((store.get_gen(no) or {}).get("doc_submitted_at"))
+    return {"ok": True, "item": _item_public(it),
+            "doc_status": _derive_doc_status(_items_of(no), submitted)}
 
 
 @router.put("/api/users/me/contracts/{no}/materials/{item_id}")
@@ -445,20 +521,51 @@ def staff_materials(no: str):
 
 @router.post("/api/contracts/{no}/materials/{item_id}/review")
 def staff_review(no: str, item_id: int, body: dict):
-    """逐项核验：action=approve / reject；退回必填原因（会展示给客户）。"""
+    """核验：action=approve / reject。
+    - reject 带 file_idx → 圖級退回（2026-12-03）：只標記那張，客戶端生成替換待辦；
+    - reject 不帶 file_idx → 舊的整項退回，不寫標記（歷史語義零變化）；
+    - approve → 整項通過並清全部標記。
+    rejected 項上允許繼續逐張標記（正反面先後發現問題是常態）。"""
     it = _get_item_or_404(no, item_id)
-    if it["status"] != "pending":
+    if it["status"] == "approved":
+        raise HTTPException(422, "该资料已核验通过，不能修改")
+    if it["status"] not in ("pending", "rejected"):
         raise HTTPException(422, "该资料不在待核验状态")
     action = str(body.get("action") or "").strip()
     if action == "approve":
         it["status"] = "approved"
         it["reject_reason"] = ""
+        it["file_marks"] = "[]"
     elif action == "reject":
         reason = str(body.get("reason") or "").strip()
         if not reason:
             raise HTTPException(422, "请填写退回原因")
-        it["status"] = "rejected"
-        it["reject_reason"] = reason[:200]
+        reason = reason[:200]
+        files = json.loads(it.get("files") or "[]")
+        marks = _marks_load(it)
+        file_idx = body.get("file_idx")
+        if file_idx is None:
+            # 舊的整項退回：語義與歷史版本完全一致（不寫圖級標記，老版小程序的
+            # 「刪舊照重傳→回待核驗」流程零影響）；僅 pending 上允許，
+            # rejected 項請逐張標記或整項通過。
+            if it["status"] != "pending":
+                raise HTTPException(422, "该资料已在退回中，请逐张标记或整项通过")
+            it["status"] = "rejected"
+            it["reject_reason"] = reason
+        else:
+            try:
+                file_idx = int(file_idx)
+            except (TypeError, ValueError):
+                raise HTTPException(422, "file_idx 不合法")
+            if file_idx < 0 or file_idx >= len(files):
+                raise HTTPException(404, "照片不存在")
+            if isinstance(marks[file_idx], dict) and marks[file_idx].get("status") == "rejected":
+                raise HTTPException(422, "此張已標記需重拍")
+            marks[file_idx] = {"status": "rejected", "reason": reason,
+                               "by": str(body.get("by") or "staff"), "at": store._now()}
+            _marks_save(it, marks)
+            it["status"] = "rejected"
+            it["reject_reason"] = "；".join(dict.fromkeys(_marked_reasons(marks)))[:200]
     else:
         raise HTTPException(422, "action 须为 approve 或 reject")
     it["reviewed_at"] = store._now()
@@ -468,15 +575,19 @@ def staff_review(no: str, item_id: int, body: dict):
 
 
 @router.post("/api/contracts/{no}/materials/{item_id}/upload")
-def staff_upload(no: str, item_id: int, file: UploadFile = File(...), by: str = ""):
-    """员工代录：现场纸质客户由经办同事拍照登记；线下（未同步）未签合同也允许。"""
+def staff_upload(no: str, item_id: int, file: UploadFile = File(...), by: str = "",
+                 replace_idx: int = -1):
+    """员工代录：现场纸质客户由经办同事拍照登记；线下（未同步）未签合同也允许。
+    replace_idx>=0：原位替換被標記的那張（圖級退回的代錄替換）。"""
     open_api._gen(no, allow_sample=True, require_synced=False)
     it = _get_item_or_404(no, item_id)
     if it["status"] == "approved":
         raise HTTPException(422, "该资料已核验通过，不能修改")
     raw = file.file.read() if hasattr(file, "file") else b""
-    it = _store_upload(it, raw, "staff:" + (by or "workbench"))
-    return {"ok": True, "item": _item_public(it)}
+    it = _store_upload(it, raw, "staff:" + (by or "workbench"), replace_idx)
+    submitted = bool((store.get_gen(no) or {}).get("doc_submitted_at"))
+    return {"ok": True, "item": _item_public(it),
+            "doc_status": _derive_doc_status(_items_of(no), submitted)}
 
 
 @router.put("/api/contracts/{no}/materials/{item_id}")

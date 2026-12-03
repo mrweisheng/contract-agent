@@ -1885,7 +1885,9 @@ const app = createApp({
       loading: false, error: "", configured: true,
       docStatus: "none", docSubmittedAt: "", notes: [], items: [],
       rjId: 0, rjText: "", busy: false,
+      selItem: 0, selIdx: -1,   // 圖級退回：當前選中的縮略圖（2026-12-03）
     });
+    const DW_RJ_TPLS = ["相片模糊，請重新拍攝清晰原件", "反光遮擋，請避開燈光重拍", "邊角缺失，請拍全四邊"];
     const DW_ROLE_TITLES = { contract: "合同与车辆", customer: "本人资料",
                              main_driver: "主司机资料", sub_driver: "副司机资料" };
     const DW_ROLE_ORDER = ["contract", "customer", "main_driver", "sub_driver"];
@@ -1921,6 +1923,7 @@ const app = createApp({
       if (!h || !h.no) return;
       dw.show = true; dw.no = h.no; dw.client = h.client || ""; dw.biz = h.type_label || "";
       dw.record = !!record;
+      dw.selItem = 0; dw.selIdx = -1;   // 換單清選中
       dw.loading = true; dw.error = ""; dw.rjId = 0; dw.rjText = "";
       try {
         const r = await fetch("/api/contracts/" + encodeURIComponent(h.no) + "/materials");
@@ -1944,7 +1947,6 @@ const app = createApp({
     }
     async function dwReview(it, action) {
       if (dw.busy) return;
-      if (action === "reject") { dw.rjId = it.id; dw.rjText = ""; return; }
       dw.busy = true;
       try {
         const r = await fetch(`/api/contracts/${encodeURIComponent(dw.no)}/materials/${it.id}/review`,
@@ -1952,6 +1954,7 @@ const app = createApp({
             body: JSON.stringify({ action }) });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+        dw.selItem = 0; dw.selIdx = -1;   // 整項通過後取消選中
         if (d.item) dwReplace(d.item);
         if (typeof d.doc_status === "string") dw.docStatus = d.doc_status;
         toast("已核验通过 · " + it.name);
@@ -1959,21 +1962,40 @@ const app = createApp({
         toast("操作失败：" + (e.message || e), "error");
       } finally { dw.busy = false; }
     }
-    async function dwRejectConfirm(it) {
+    /* ---------- 圖級退回（2026-12-03）：點縮略圖選中 → 標記哪張需重拍 ---------- */
+    function dwMarked(it, fi) {
+      const m = (it.file_marks || [])[fi];
+      return !!(m && m.status === "rejected");
+    }
+    function dwSel(it, fi) {
+      return dw.selItem === it.id && dw.selIdx === fi;
+    }
+    function dwPickPhoto(it, fi) {
+      // 綠圖（已核驗）與已標記的圖不可動；點已選中的取消選中
+      if (it.status === "approved" || dwMarked(it, fi)) return;
+      if (dwSel(it, fi)) { dw.selItem = 0; dw.selIdx = -1; dw.rjId = 0; return }
+      dw.selItem = it.id; dw.selIdx = fi; dw.rjId = 0; dw.rjText = "";
+    }
+    function dwMarkStart(it) {
+      dw.rjId = it.id; dw.rjText = "";
+    }
+    function dwMarkTargetName(it) {
+      return it.name + " · 第 " + (dw.selIdx + 1) + " 張";
+    }
+    async function dwMarkConfirm(it) {
       const reason = String(dw.rjText || "").trim();
-      if (!reason) { toast("请填写退回原因", "warn"); return; }
-      if (dw.busy) return;
+      if (!reason || dw.busy || dw.selItem !== it.id) return;
       dw.busy = true;
       try {
         const r = await fetch(`/api/contracts/${encodeURIComponent(dw.no)}/materials/${it.id}/review`,
           { method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "reject", reason }) });
+            body: JSON.stringify({ action: "reject", file_idx: dw.selIdx, reason }) });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
-        dw.rjId = 0; dw.rjText = "";
+        dw.rjId = 0; dw.rjText = ""; dw.selItem = 0; dw.selIdx = -1;
         if (d.item) dwReplace(d.item);
         if (typeof d.doc_status === "string") dw.docStatus = d.doc_status;
-        toast("已退回 · 客户端将提示重新上传");
+        toast("已標記需重拍 · 客戶端將生成替換待辦");
       } catch (e) {
         toast("操作失败：" + (e.message || e), "error");
       } finally { dw.busy = false; }
@@ -2659,7 +2681,8 @@ const app = createApp({
       ctResetTarget, ctResetting, ctAskReset, ctAskResetByNo, ctCancelReset, ctConfirmReset,
       ctIsSynced, ctSetChannel, ctChCounts, ctSpine, ctDoc, ctAskSync, gbAskSync, ctCancelSync,
       ctConfirmSync, ctSyncTarget, ctSyncing, dw, dwGroups, dwDoc, dwOpen, dwClose, dwFileUrl,
-      dwReview, dwRejectConfirm, dwPickUpload, dwOnFile, dwSaveInfo, dwStText, dwStCls, dwFileInput,
+      dwReview, dwPickUpload, dwOnFile, dwSaveInfo, dwStText, dwStCls, dwFileInput,
+      DW_RJ_TPLS, dwMarked, dwSel, dwPickPhoto, dwMarkStart, dwMarkTargetName, dwMarkConfirm,
       isUsers, isFullPage, um, umEmpty, umFetch, umReset, umInitial, umSetRole, umRevealOpenid,
     };
   },
@@ -3932,11 +3955,6 @@ const app = createApp({
               <div class="dw-gtitle">{{ g.title }}</div>
               <div class="dw-item" v-for="it in g.items" :key="it.id">
                 <div class="dw-item-top">
-                  <div class="dw-thumb" v-if="it.kind !== 'info'">
-                    <img v-if="(it.files || []).length" :src="dwFileUrl(it, 0)" loading="lazy" alt="">
-                    <span v-else class="dw-thumb-empty">无图</span>
-                    <span class="dw-thumb-cnt" v-if="(it.files || []).length > 1">{{ it.files.length }} 张</span>
-                  </div>
                   <div class="dw-main">
                     <div class="dw-name">{{ it.name }}
                       <span class="ct-tag wait" v-if="it.conditional"
@@ -3944,7 +3962,6 @@ const app = createApp({
                     </div>
                     <div class="dw-req" v-if="it.requirement">{{ it.requirement }}</div>
                     <div class="dw-guide" v-if="it.guide">💡 {{ it.guide }}</div>
-                    <div class="dw-reason" v-if="it.status === 'rejected' && it.reject_reason">退回原因：{{ it.reject_reason }}</div>
                   </div>
                   <span class="ct-tag" :class="dwStCls(it)">{{ dwStText(it) }}</span>
                 </div>
@@ -3955,20 +3972,47 @@ const app = createApp({
                   <button class="btn sm" :disabled="dw.busy || it.status === 'approved' || !(it._edit || '').trim()"
                           @click="dwSaveInfo(it)">保存</button>
                 </div>
-                <div class="dw-photos" v-if="it.kind !== 'info' && (it.files || []).length > 1">
-                  <a class="dw-photo" v-for="(f, fi) in it.files" :key="fi"
-                     :href="dwFileUrl(it, fi)" target="_blank" :title="'第 ' + (fi + 1) + ' 张（点击原图）'">
+
+                <!-- 圖級退回（2026-12-03）：逐張縮略圖，點選後可標記哪張需重拍；
+                     已核驗（綠）與已標記的圖不可選，避免誤操作 -->
+                <div class="dw-thumbs" v-if="it.kind !== 'info' && (it.files || []).length">
+                  <div class="dw-ph" v-for="(f, fi) in it.files" :key="fi"
+                       :class="{ sel: dwSel(it, fi), marked: dwMarked(it, fi), locked: it.status === 'approved' }"
+                       :title="dwMarked(it, fi) ? '需重拍：' + (it.file_marks[fi].reason || '') : '第 ' + (fi + 1) + ' 張（點擊選中，可標記需重拍；點圖放大請按住 Ctrl 默認新窗口）'"
+                       @click="dwPickPhoto(it, fi)">
                     <img :src="dwFileUrl(it, fi)" loading="lazy" alt="">
-                  </a>
+                    <span class="dw-ph-idx">{{ fi + 1 }}</span>
+                    <span class="dw-ph-flag" v-if="dwMarked(it, fi)">需重拍</span>
+                  </div>
                 </div>
+                <div class="dw-ph-empty" v-else-if="it.kind !== 'info'">
+                  <span class="dw-thumb-empty">无图</span>
+                </div>
+                <template v-for="(mk, mi) in (it.file_marks || [])" :key="'m' + mi">
+                  <div class="dw-ph-reason" v-if="mk && mk.status === 'rejected'">
+                    第 {{ mi + 1 }} 張需重拍：{{ mk.reason }}
+                  </div>
+                </template>
+                <div class="dw-reason" v-if="it.status === 'rejected' && it.reject_reason && !(it.file_marks || []).some(m => m && m.status === 'rejected')">
+                  退回原因：{{ it.reject_reason }}
+                </div>
+
                 <div class="dw-rj" v-if="dw.rjId === it.id">
-                  <input class="f-inp" v-model="dw.rjText" placeholder="退回原因（将展示给客户）"
-                         @keyup.enter="dwRejectConfirm(it)">
-                  <button class="btn sm accent" :disabled="dw.busy || !dw.rjText.trim()" @click="dwRejectConfirm(it)">确认退回</button>
+                  <div class="dw-rj-head">退回「{{ dwMarkTargetName(it) }}」，客戶端將生成替換待辦：</div>
+                  <div class="dw-rj-chips">
+                    <button class="dw-chip" v-for="tpl in DW_RJ_TPLS" :key="tpl"
+                            :class="{ on: dw.rjText === tpl }" @click="dw.rjText = tpl">{{ tpl }}</button>
+                  </div>
+                  <input class="f-inp" v-model="dw.rjText" placeholder="或自行輸入退回原因（客戶端原文展示）"
+                         @keyup.enter="dwMarkConfirm(it)">
+                  <button class="btn sm accent" :disabled="dw.busy || !dw.rjText.trim()" @click="dwMarkConfirm(it)">確認退回此張</button>
                 </div>
                 <div class="dw-acts">
-                  <button class="btn sm ok" v-if="it.status === 'pending'" :disabled="dw.busy" @click="dwReview(it, 'approve')">通过</button>
-                  <button class="btn sm ghost" v-if="it.status === 'pending'" :disabled="dw.busy" @click="dwReview(it, 'reject')">退回</button>
+                  <button class="btn sm ok" v-if="it.status === 'pending' || it.status === 'rejected'"
+                          :disabled="dw.busy" @click="dwReview(it, 'approve')"
+                          :title="it.status === 'rejected' ? '整項通過：清全部標記並核驗' : ''">通過</button>
+                  <button class="btn sm ghost" v-if="dw.selItem === it.id && dw.selIdx >= 0 && it.status !== 'approved'"
+                          :disabled="dw.busy" @click="dwMarkStart(it)">✂ 標記此張需重拍</button>
                   <button class="btn sm gold" v-if="dw.record && it.kind !== 'info' && it.status !== 'approved'"
                           :disabled="dw.busy" @click="dwPickUpload(it)">代录上传</button>
                 </div>

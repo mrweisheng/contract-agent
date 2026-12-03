@@ -1378,7 +1378,32 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
 .dw-photos { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
 .dw-photo { width: 66px; height: 48px; border-radius: 6px; overflow: hidden; border: 1px solid var(--line-soft, #e8e2d7); display: block; }
 .dw-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.dw-rj { display: flex; gap: 7px; margin-top: 9px
-; }
-.dw-rj .f-inp { flex: 1; }
+.dw-rj { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; align-items: center; }
+.dw-rj .f-inp { flex: 1; min-width: 150px; }
 .dw-acts { display: flex; justify-content: flex-end; gap: 6px; margin-top: 9px; }
+
+/* —— 圖級退回（2026-12-03）：逐張縮略圖，點選標記哪張需重拍 —— */
+.dw-thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+.dw-ph { position: relative; width: 96px; height: 72px; border-radius: 8px; overflow: hidden;
+         border: 2px solid var(--line-soft, #e8e2d7); cursor: pointer; transition: .15s; background: #f0ede4; }
+.dw-ph img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.dw-ph:hover { border-color: var(--gold-deep, #b98f3e); }
+.dw-ph.sel { border-color: var(--gold-deep, #b98f3e); box-shadow: 0 0 0 3px rgba(185, 143, 62, .22); }
+.dw-ph.sel::after { content: "✓"; position: absolute; right: 4px; top: 16px; width: 18px; height: 18px;
+                    border-radius: 50%; background: var(--gold-deep, #b98f3e); color: #fff;
+                    font-size: 11px; display: grid; place-items: center; }
+.dw-ph.marked { border-color: #d98a7e; cursor: default; }
+.dw-ph.locked { cursor: default; }
+.dw-ph-idx { position: absolute; left: 0; bottom: 0; background: rgba(26,26,26,.62); color: #fff;
+             font-size: 10px; padding: 1px 6px; border-radius: 0 6px 0 0; }
+.dw-ph-flag { position: absolute; top: 0; left: 0; right: 0; background: var(--bad, #b04a3e); color: #fff;
+              font-size: 10px; font-weight: 700; text-align: center; padding: 2px 0; letter-spacing: 2px; }
+.dw-ph-reason { font-size: 11px; color: var(--bad); background: var(--bad-bg); border-radius: 6px;
+                padding: 5px 9px; margin-top: 6px; line-height: 1.55; }
+.dw-ph-empty { margin-top: 9px; }
+.dw-rj-head { flex-basis: 100%; font-size: 12px; font-weight: 700; color: var(--bad); margin-bottom: 2px; }
+.dw-rj-chips { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 3px; }
+.dw-chip { border: 1px solid #ecc8c2; background: var(--bad-bg); color: var(--bad);
+           border-radius: 99px; padding: 4px 10px; font-size: 11px; }
+.dw-chip:hover { border-color: var(--bad); }
+.dw-chip.on { background: var(--bad); color: #fff; }
