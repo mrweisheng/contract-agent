@@ -975,7 +975,7 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
 .ct-sort { font-size: 11.5px; color: var(--muted-2); letter-spacing: .3px; }
 
 .ct-body { padding-top: 12px; }
-.ct-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 13px; }
+.ct-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 13px; }
 
 /* ---- 卡片 ---- */
 .ct-card { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
@@ -1162,7 +1162,7 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
   .ct-client { width: 160px; }
   .ct-search { width: 180px; }
   .ct-table th, .ct-table td { padding: 8px; }
-  .ct-grid { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .ct-grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 }
 @media (max-width: 760px) {
   /* 合同/用户管理是整页列表：窄屏时不再保留双栏最小宽度，避免内容被裁到屏幕外 */
