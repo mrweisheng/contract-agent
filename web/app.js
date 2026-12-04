@@ -1216,7 +1216,8 @@ const app = createApp({
       renewType: "两地牌续期",   // 续期收费类型（2026-11-18）：两地牌续期 / 港车维护
       tRows: [], rRows: [], uRows: [], fees: [], deds: [], paid: [],
       /* 下次需付（2026-11-17）：收定金/第二期时顺带写明下一期金额，手填、纯展示，
-         不进今日需付与任何合计；联动同普通行（先填边=主币种）。 */
+         不进今日需付与任何合计；联动同普通行（先填边=主币种）。
+         范围（2026-12-04）：两地牌 / 车辆 / 高才；续期收费没有「下次付款」这一说，不出现。 */
       nextPay: { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null },
     });
     const stSrcOpen = ref(false);   // 业务资料默认收起，点卡头展开/收回（同台账 AI 快速导入）
@@ -2514,8 +2515,8 @@ const app = createApp({
       }
       data.extra_fees      = st.fees.map(fee).filter(Boolean);
       data.extra_paid      = [...st.deds.map(ded), ...st.paid.map(paid)].filter(Boolean);
-      // 下次需付：仅高才移民业务（2026-11-17 范围钉死）；填了金额才随单走，纸面窄条展示，不进任何核算
-      if (st.biz === "高才" && st.nextPay && (num(st.nextPay.cny) !== null || num(st.nextPay.hkd) !== null))
+      // 下次需付：两地牌/车辆/高才（续期收费没有下次付款）；填了金额才随单走，纸面窄条展示，不进任何核算
+      if (st.biz !== "续期" && st.nextPay && (num(st.nextPay.cny) !== null || num(st.nextPay.hkd) !== null))
         data.next_pay = pair("下次需付", st.nextPay.cny, st.nextPay.hkd, null, st.nextPay.base);
       return data;
     }
@@ -3274,8 +3275,8 @@ const app = createApp({
                 <span class="st-amt"><span class="pfx">¥</span><input type="number" v-model.number="r.cny" @input="stSync(r, 'cny')" placeholder="金额"></span>
                 <span class="st-amt"><span class="pfx">HK$</span><input type="number" v-model.number="r.hkd" @input="stSync(r, 'hkd')" placeholder="金额"></span>
               </template>
-              <!-- 下次需付只在高才移民业务出现（2026-11-17 她钉死范围：香港移民这一个） -->
-              <template v-if="st.biz === '高才'">
+              <!-- 下次需付：两地牌/车辆/高才（2026-12-04）；续期收费没有下次付款，且本卡对续期不显示 -->
+              <template v-if="st.biz !== '续期'">
                 <div class="st-sec-head"><span class="tag gray">下次需付</span><span class="sec-hint">下一期要收的，不计入今日需付</span></div>
                 <span></span>
                 <span class="st-amt"><span class="pfx">¥</span><input type="number" v-model.number="st.nextPay.cny" @input="stSync(st.nextPay, 'cny')" placeholder="金额"></span>

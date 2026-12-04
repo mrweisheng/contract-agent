@@ -317,6 +317,31 @@ try {
        `实得 ${calls.rate}/${calls.preview}`);
   }
   end();
+
+  /* ---------- 八、下次需付：两地牌/车辆/高才随单，续期没有（2026-12-04） ---------- */
+  begin("八、下次需付：非续期随单，续期永不");
+  for (const biz of BIZ) {
+    const st = dirty(biz), { api } = attach(st);
+    group = `八、${biz}`;
+    const np = api.stToEngine(false).next_pay;
+    if (biz === "续期") {
+      ok(!np, "续期不带下次需付（即使状态里残留）", JSON.stringify(np));
+    } else {
+      ok(np && np.amount === 30000 && np.currency === "CNY", "填了金额就随单", JSON.stringify(np));
+      eq(np.item, "下次需付", "纸面标签");
+      eq(np.hkd_equiv, 33600, "另一币种等值随单");
+    }
+  }
+  {
+    // 模板结构：入口在「合同内款项」卡内（该卡只对非续期显示），不再只挂高才
+    const cardIdx = src.indexOf(`<div class="card" v-if="st.biz !== '续期'">`);
+    const npIdx = src.indexOf('<span class="tag gray">下次需付</span>');
+    const nextCardIdx = src.indexOf('<div class="card">', cardIdx);
+    ok(cardIdx >= 0 && npIdx > cardIdx && nextCardIdx > npIdx, "入口位于非续期金额卡内");
+    ok(!/v-if="st\.biz === '高才'">\s*<div class="st-sec-head"><span class="tag gray">下次需付/.test(src),
+       "入口不再只挂高才");
+  }
+  end();
 } catch (e) {
   fails.push(`${group} · 💥 ${e.message}`);
 }
