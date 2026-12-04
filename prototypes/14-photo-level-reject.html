@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>華星 · 資料審核圖級退回（高保真原型）</title>
+<link rel="stylesheet" href="../web/style.css">
+<link rel="stylesheet" href="../web/fonts/noto-sans-sc/alias.css">
+<style>
+  /* ============================================================
+     資料審核 · 圖級退回高保真原型（14）
+     - 設計變量與 web/workbench.css 一致（墨綠 / 米紙 / 金）
+     - 核心變化：退回粒度從「項」細化到「張」——在大圖上直接標記
+       哪一張需重拍；客戶端生成圖級待辦，一鍵原位替換
+     - 交互：點縮略圖選中 → 「標記此張需重拍」→ 原因（模板快捷填）
+       → 確認；「整項通過」保留為兜底
+     ============================================================ */
+  :root {
+    --ink: #1d3a2f; --ink-2: #31503f; --paper: #fdfcf8; --bg: #f1efe8;
+    --line: #ddd6c8; --muted: #8a8276; --line-soft: #e8e2d7;
+    --gold: #f0d9a0; --gold-deep: #b98f3e;
+    --ok: #2e7d54; --ok-bg: #e9f5ee;
+    --bad: #b04a3e; --bad-bg: #fdeeec;
+    --info: #3f6f9f; --info-bg: #edf3f9;
+    --serif: 'Noto Serif SC', 'Songti SC', serif;
+    --sans: 'Microsoft YaHei', 'Noto Sans SC', -apple-system, sans-serif;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: var(--bg); color: var(--ink); font-family: var(--sans); min-height: 100vh; }
+  [hidden] { display: none !important; }
+  button { font: inherit; cursor: pointer; }
+
+  .page-head { max-width: 1060px; margin: 0 auto; padding: 26px 24px 6px; display: flex; align-items: center; gap: 14px; }
+  .page-head .mark { width: 44px; height: 44px; border-radius: 12px; background: var(--ink); color: var(--gold);
+    display: grid; place-items: center; font-family: var(--serif); font-size: 24px; }
+  .page-head h1 { font-family: var(--serif); font-size: 20px; letter-spacing: 2px; }
+  .page-head p { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .proto-tag { margin-left: auto; font-size: 11px; color: var(--gold-deep); border: 1px solid var(--gold);
+    background: #fff9ec; border-radius: 99px; padding: 5px 12px; letter-spacing: 1px; }
+
+  .stage { max-width: 1060px; margin: 14px auto 40px; padding: 0 24px; display: grid;
+    grid-template-columns: 480px minmax(300px, 1fr); gap: 22px; align-items: start; }
+  @media (max-width: 900px) { .stage { grid-template-columns: 480px; } }
+
+  /* —— 抽屉（与 workbench dw-panel 同构） —— */
+  .drawer { background: var(--paper); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: 0 18px 50px rgba(29,58,47,.14); overflow: hidden; }
+  .dw-head { padding: 14px 18px 11px; border-bottom: 1px solid var(--line); }
+  .dw-title { display: flex; align-items: center; gap: 10px; }
+  .dw-title b { font-family: var(--serif); font-size: 16px; letter-spacing: 1px; }
+  .dw-badge { margin-left: auto; font-size: 11px; font-weight: 700; color: var(--bad);
+    background: var(--bad-bg); border: 1px solid #ecc8c2; border-radius: 99px; padding: 3px 10px; }
+  .dw-sub { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.6; }
+  .dw-body { padding: 13px 18px 18px; }
+  .dw-gtitle { font-size: 12px; font-weight: 700; color: var(--ink-2); margin: 4px 2px 8px; }
+
+  .dw-item { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; margin-bottom: 9px; }
+  .dw-item.flagged { border-color: #ecc8c2; }
+  .dw-item-top { display: flex; align-items: center; gap: 9px; }
+  .dw-item-name { flex: 1; font-size: 13.5px; font-weight: 600; }
+  .dw-chip { font-size: 10.5px; font-weight: 700; border-radius: 99px; padding: 3px 9px; }
+  .dw-chip.pending { color: var(--info); background: var(--info-bg); }
+  .dw-chip.flagged { color: var(--bad); background: var(--bad-bg); }
+  .dw-chip.approved { color: var(--ok); background: var(--ok-bg); }
+
+  /* 縮略圖：可點選（選中=金圈+勾），被標記=紅角標 */
+  .thumbs { display: flex; gap: 10px; margin-top: 10px; }
+  .ph { position: relative; width: 118px; height: 86px; border-radius: 8px; overflow: hidden;
+    background: #eceae2; border: 2px solid var(--line-soft); display: grid; place-items: center;
+    color: var(--muted); font-size: 12px; cursor: pointer; transition: .15s; user-select: none; }
+  .ph .label { pointer-events: none; }
+  .ph:hover { border-color: var(--gold-deep); }
+  .ph.sel { border-color: var(--gold-deep); box-shadow: 0 0 0 3px rgba(185,143,62,.18); }
+  .ph.sel::after { content: "✓"; position: absolute; right: 5px; top: 5px; width: 18px; height: 18px;
+    border-radius: 50%; background: var(--gold-deep); color: #fff; font-size: 11px; display: grid; place-items: center; }
+  .ph.marked { border-color: #d98a7e; cursor: default; }
+  .ph.marked::before { content: "需重拍"; position: absolute; top: 0; left: 0; right: 0; background: var(--bad);
+    color: #fff; font-size: 10px; font-weight: 700; text-align: center; padding: 2.5px 0; letter-spacing: 1px; }
+  .ph.marked .label { opacity: .45; }
+  .ph .replaced { position: absolute; right: 5px; top: 5px; width: 18px; height: 18px; border-radius: 50%;
+    background: var(--info); color: #fff; font-size: 10px; display: grid; place-items: center; }
+
+  /* 項操作條：選中縮略圖後出現 */
+  .item-acts { display: flex; gap: 8px; margin-top: 10px; }
+  .item-acts button { border-radius: 8px; padding: 7px 12px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: #fff; color: var(--ink-2); }
+  .item-acts button:hover { border-color: var(--gold-deep); }
+  .item-acts .mark-btn { color: var(--bad); border-color: #ecc8c2; background: var(--bad-bg); }
+  .item-acts .pass-btn { color: var(--ok); border-color: #cbe3d4; background: var(--ok-bg); }
+
+  /* 退回原因框 */
+  .reason-box { margin-top: 10px; border: 1px solid #ecc8c2; background: #fffdfb; border-radius: 9px; padding: 10px 11px; }
+  .reason-box h5 { font-size: 12px; color: var(--bad); margin-bottom: 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .chips button { border: 1px solid #ecc8c2; background: var(--bad-bg); color: var(--bad);
+    border-radius: 99px; padding: 4px 10px; font-size: 11px; }
+  .chips button.on { background: var(--bad); color: #fff; }
+  .reason-box textarea { width: 100%; border: 1px solid var(--line); border-radius: 7px; padding: 8px 9px;
+    font: inherit; font-size: 12px; min-height: 52px; resize: vertical; color: var(--ink); }
+  .reason-box .acts { display: flex; gap: 8px; margin-top: 9px; }
+  .reason-box .acts .confirm { background: var(--bad); color: #fff; border: 0; border-radius: 8px; padding: 7px 14px; font-size: 12px; font-weight: 700; }
+  .reason-box .acts .cancel { background: transparent; border: 0; color: var(--muted); font-size: 12px; }
+
+  .ph-reason { margin-top: 8px; font-size: 11px; color: var(--bad); background: var(--bad-bg);
+    border-radius: 7px; padding: 6px 9px; line-height: 1.55; }
+
+  .dw-foot { padding: 11px 18px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); line-height: 1.7; }
+
+  /* —— 右侧说明 —— */
+  .side { display: flex; flex-direction: column; gap: 14px; }
+  .card { background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 15px 16px; }
+  .card h3 { font-family: var(--serif); font-size: 14px; letter-spacing: 1px; margin-bottom: 10px; }
+  .card p, .card li { font-size: 12px; line-height: 1.8; color: #5d5748; }
+  .card ol { padding-left: 18px; }
+  .card b { color: var(--ink); }
+  .flow { display: flex; flex-direction: column; gap: 9px; }
+  .flow .step { display: flex; gap: 10px; align-items: flex-start; }
+  .flow .n { width: 22px; height: 22px; border-radius: 50%; background: var(--ink); color: var(--gold);
+    display: grid; place-items: center; font-size: 11px; flex: none; }
+  .flow .n.red { background: var(--bad); color: #fff; }
+  .flow b { font-size: 12px; display: block; }
+  .flow small { font-size: 11px; color: var(--muted); line-height: 1.6; display: block; margin-top: 2px; }
+</style>
+</head>
+<body>
+  <div class="page-head">
+    <div class="mark">華</div>
+    <div>
+      <h1>資料審核 · 圖級退回</h1>
+      <p>在縮略圖上直接標記「哪一張需重拍」→ 客戶端生成圖級待辦，一鍵原位替換（點縮略圖體驗）</p>
+    </div>
+    <span class="proto-tag">高保真原型 · 14 · 2026-12-03</span>
+  </div>
+
+  <div class="stage">
+    <!-- 抽屉 -->
+    <div class="drawer">
+      <div class="dw-head">
+        <div class="dw-title"><b>資料審核 · 陳大文</b><span class="dw-badge" id="docBadge">需補正</span></div>
+        <div class="dw-sub">合約 20261202001 · 賣車（車輛買賣）· 提交於 2026-12-03 10:24</div>
+      </div>
+      <div class="dw-body">
+        <div class="dw-gtitle">合約與車輛</div>
+        <div class="dw-item">
+          <div class="dw-item-top"><div class="dw-item-name">車輛牌簿</div><span class="dw-chip approved">已核驗</span></div>
+          <div class="thumbs"><div class="ph" data-locked="1" style="cursor:default" title="已核驗通過，不可標記"><span class="label">牌簿內頁 ✓</span></div></div>
+        </div>
+
+        <div class="dw-gtitle">本人資料</div>
+        <div class="dw-item flagged" id="idItem">
+          <div class="dw-item-top"><div class="dw-item-name">身分證（正面＋反面）</div><span class="dw-chip flagged" id="idChip">1/2 張需重拍</span></div>
+          <div class="thumbs">
+            <div class="ph" data-side="正面" onclick="pick(this)"><span class="label">正面</span></div>
+            <div class="ph marked" id="backPh" data-side="反面"><span class="label">反面</span></div>
+          </div>
+          <div class="ph-reason" id="backReason" hidden>反面：相片模糊，請重新拍攝清晰原件（2026-12-03 11:02 經辦·阿琪 退回）</div>
+
+          <div class="item-acts" id="idActs" hidden>
+            <button class="mark-btn" onclick="openReason()">✂ 標記此張需重拍</button>
+            <button class="pass-btn" onclick="passAll()">✓ 整項核驗通過</button>
+          </div>
+
+          <div class="reason-box" id="reasonBox" hidden>
+            <h5>退回「身分證 · <span id="rjSide">反面</span>」，客戶端將生成替換待辦</h5>
+            <div class="chips">
+              <button onclick="useTpl(this)">相片模糊，請重新拍攝</button>
+              <button onclick="useTpl(this)">反光遮擋，請避開燈光重拍</button>
+              <button onclick="useTpl(this)">邊角缺失，請拍全四邊</button>
+            </div>
+            <textarea id="rjText" placeholder="或自行輸入退回原因（客戶端原文展示）">相片模糊，請重新拍攝清晰原件</textarea>
+            <div class="acts">
+              <button class="confirm" onclick="confirmReject()">確認退回此張</button>
+              <button class="cancel" onclick="closeReason()">取消</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dw-item">
+          <div class="dw-item-top"><div class="dw-item-name">港澳通行證</div><span class="dw-chip pending">待核驗</span></div>
+          <div class="thumbs"><div class="ph" onclick="pick(this)"><span class="label">通行證正面</span></div></div>
+          <div class="item-acts" hidden>
+            <button class="mark-btn" onclick="openReason()">✂ 標記此張需重拍</button>
+            <button class="pass-btn">✓ 整項核驗通過</button>
+          </div>
+        </div>
+      </div>
+      <div class="dw-foot" id="footNote">點縮略圖選中後出現操作；被標記的圖會出紅角標並留痕（經辦＋時間＋原因）。</div>
+    </div>
+
+    <!-- 说明 -->
+    <div class="side">
+      <div class="card">
+        <h3>交互流程</h3>
+        <div class="flow">
+          <div class="step"><div class="n red">1</div><div><b>點縮略圖選中某張</b><small>出現「標記此張需重拍 / 整項核驗通過」；誤點再點一次取消</small></div></div>
+          <div class="step"><div class="n red">2</div><div><b>寫原因（模板一鍵填，可改）</b><small>原因原文隨圖下發客戶端，掛在那張圖下面</small></div></div>
+          <div class="step"><div class="n">3</div><div><b>客戶端生成替換待辦</b><small>紅框角標直接指到那張圖，「立即替換」一步完成（拍照/相冊）</small></div></div>
+          <div class="step"><div class="n">4</div><div><b>新圖原位頂替，項自動回「待核驗」</b><small>本抽屉狀態徽章 從需補正→審核中；舊圖即刻覆蓋不留髒數據，全程留痕</small></div></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>規則要點</h3>
+        <p><b>整項通過保留</b>：兩張都沒問題時一鍵過，簡單場景不變複雜；兩張都有問題就逐張標記。<br>
+        <b>只標未核驗的張</b>：已核驗通過的圖不可被標記。<br>
+        <b>一項多張標記上限</b>：全標等於整項退回，界面給出「整項退回」合併提示。<br>
+        <b>留痕</b>：每張的標記記錄經辦＋時間＋原因，可追溯。</p>
+      </div>
+      <div class="card">
+        <h3>配對原型</h3>
+        <p>客戶端（小程序）對應高保真原型見 <b>D:\HUAXING\华兴合同签-图级退回替换原型.html</b>——待辦條、問題圖紅框角標、底部替換面板三個狀態可交互。</p>
+      </div>
+    </div>
+  </div>
+
+<script>
+  let selEl = null
+  function pick(el) {
+    if (el.classList.contains('marked') || el.dataset.locked) return
+    document.querySelectorAll('.ph.sel').forEach(x => x.classList.remove('sel'))
+    if (selEl === el) { selEl = null; hideActs(); return }
+    selEl = el; el.classList.add('sel')
+    document.getElementById('rjSide').textContent = el.dataset.side
+    document.querySelectorAll('#idItem .item-acts').forEach(a => a.hidden = false)
+  }
+  function hideActs() { document.querySelectorAll('.item-acts').forEach(a => a.hidden = true) }
+  function openReason() {
+    if (!selEl) return
+    document.getElementById('reasonBox').hidden = false
+  }
+  function closeReason() { document.getElementById('reasonBox').hidden = true }
+  function useTpl(btn) {
+    document.querySelectorAll('.chips button').forEach(b => b.classList.remove('on'))
+    btn.classList.add('on')
+    document.getElementById('rjText').value = btn.textContent
+  }
+  function confirmReject() {
+    const ph = selEl || document.getElementById('backPh')
+    ph.classList.remove('sel'); ph.classList.add('marked')
+    const r = document.createElement('div'); r.className = 'ph-reason'
+    r.textContent = ph.dataset.side + '：' + document.getElementById('rjText').value + '（2026-12-03 經辦·阿琪 退回）'
+    ph.parentElement.insertAdjacentElement('afterend', r)
+    closeReason(); hideActs(); selEl = null
+    document.getElementById('footNote').textContent = '已標記 1 張需重拍——客戶端即刻生成「替換」待辦；替換後本項自動回待核驗。'
+  }
+  function passAll() {
+    const item = document.getElementById('idItem')
+    item.querySelector('#idChip').className = 'dw-chip approved'
+    item.querySelector('#idChip').textContent = '已核驗'
+    item.classList.remove('flagged')
+    document.getElementById('docBadge').textContent = '審核中'
+    document.getElementById('docBadge').style.cssText = 'color:var(--info);background:var(--info-bg);border-color:#cfdfe9'
+    hideActs(); selEl = null
+    document.getElementById('footNote').textContent = '整項通過——客戶端該項變「已核驗」，無替換待辦。'
+  }
+</script>
+</body>
+</html>
