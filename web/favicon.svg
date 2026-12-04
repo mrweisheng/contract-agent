@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="華星合同">
+  <!-- 墨绿底（与顶部导航条 --ink 同色） -->
+  <rect width="64" height="64" rx="14" fill="#1d3a2f"/>
+  <!-- 金色合同纸（--ai / logo 金 #f0d9a0） -->
+  <path d="M17 11 H37 L47 21 V51 a2 2 0 0 1 -2 2 H17 a2 2 0 0 1 -2 -2 V13 a2 2 0 0 1 2 -2 Z" fill="#f0d9a0"/>
+  <!-- 折角 -->
+  <path d="M37 11 V19 a2 2 0 0 0 2 2 H47 Z" fill="#c7a668"/>
+  <!-- 正文线条 -->
+  <rect x="21" y="24" width="20" height="3.4" rx="1.7" fill="#1d3a2f"/>
+  <rect x="21" y="31.5" width="20" height="3.4" rx="1.7" fill="#1d3a2f"/>
+  <rect x="21" y="39" width="11" height="3.4" rx="1.7" fill="#1d3a2f"/>
+  <!-- 朱红印章（--accent） -->
+  <circle cx="41" cy="46" r="8.5" fill="#b04a3e" stroke="#fdfcf8" stroke-width="2"/>
+</svg>
