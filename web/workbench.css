@@ -1427,3 +1427,133 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
                    border: 1px solid #e3ddcf; border-radius: 6px; padding: 2px 8px;
                    font-variant-numeric: tabular-nums; letter-spacing: .3px; white-space: nowrap; }
 .ct-card .c-facts + .c-client { margin-top: 5px; }
+
+/* ====================================================================
+   合同卡片重设计（2026-12-04）：三段式 Header / Body / Footer
+   原则：单一视觉焦点（金额）、状态徽章位置恒定、生命周期 stepper、
+        操作分级（1 主 + 2 次要 + ⋯）、等宽字体认单。
+   全部样式限定在 .ct-card 作用域内，不影响表格视图与其他页面。
+   ==================================================================== */
+
+/* —— ① Header：身份 + 右上状态徽章 —— */
+.ct-card .c-row1 { align-items: flex-start; margin: 14px 16px 0 17px; }
+.ct-card .c-hgroup { padding-top: 1px; }
+/* 业务关键标识：车牌/牌号用等宽 + 深色描边做「认单主标识」，其余用中性 chip */
+.ct-card .c-fact { font-family: ui-monospace, "SF Mono", Consolas, monospace; font-size: 11.5px;
+                   font-weight: 600; color: #3f4f46; background: #f4f2ec; border-color: #e6e0d3;
+                   border-radius: 5px; padding: 2px 7px; letter-spacing: .3px; }
+.ct-card .c-fact:first-child { background: #fff; color: var(--ink); border-color: #cfd9d2;
+                               box-shadow: inset 0 -2px 0 rgba(29,58,47,.08); }
+
+/* 状态徽章：色彩 + 圆点 + 文字三重编码，位置恒定在右上 */
+.ct-card .c-badge { flex: none; font-size: 11.5px; font-weight: 600; padding: 4px 10px 4px 9px;
+                    border-radius: 20px; white-space: nowrap; letter-spacing: .3px;
+                    display: inline-flex; align-items: center; gap: 5px; border: 1px solid transparent; }
+.ct-card .c-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ct-card .c-badge.b-wait { background: var(--ai-bg); color: #9a6a10; border-color: #ecd9ae; }
+.ct-card .c-badge.b-ok { background: var(--ok-bg); color: var(--ok); border-color: #cde5d8; }
+.ct-card .c-badge.b-bad { background: var(--bad-bg); color: var(--bad); border-color: #f2cbc5; }
+.ct-card .c-badge.b-off { background: #f7f4ec; color: #7d7568; border-color: #e3ddcf; }
+
+/* —— ② Body：金额唯一焦点 + 客户 —— */
+.ct-card .c-amtrow { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+                     margin: 13px 16px 0 17px; }
+.ct-card .c-amount { text-align: left; }
+.ct-card .c-amt-num { font-family: var(--sans); font-size: 25px; font-weight: 700; color: #16261e;
+                      line-height: 1; letter-spacing: -.3px; font-variant-numeric: tabular-nums; }
+.ct-card .c-amt-num small { font-size: 13px; font-weight: 600; color: var(--muted); margin-right: 3px;
+                            letter-spacing: 0; }
+.ct-card .c-amt-num.empty { font-size: 20px; color: var(--muted-2); font-weight: 500; }
+.ct-card .c-amt-lab { font-size: 11px; color: var(--muted-2); letter-spacing: .5px; margin-top: 4px; }
+.ct-card .c-who { text-align: right; min-width: 0; flex: 0 1 auto; }
+.ct-card .c-who-lab { font-size: 11px; color: var(--muted-2); }
+.ct-card .c-who-nm { font-size: 14px; font-weight: 600; color: #2b3a32; margin-top: 2px;
+                     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px;
+                     margin-left: auto; }
+/* 金额区不被长客户名挤压：金额 flex:none 优先保住，客户名超出省略 */
+.ct-card .c-amount { flex: none; }
+
+/* —— ③ 生命周期 stepper：生成 → 同步 → 签署 → 资料 —— */
+.ct-card .c-life { margin: 12px 16px 0 17px; padding: 10px 12px 9px; background: #faf9f5;
+                   border: 1px solid #ece7db; border-radius: 10px; }
+.ct-card .c-life-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 9px; }
+.ct-card .c-life-t { font-size: 11.5px; color: #5a6f64; font-weight: 600; letter-spacing: .5px; }
+.ct-card .c-life-n { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ct-card .c-steps { display: grid; grid-template-columns: repeat(4, 1fr); }
+.ct-card .c-step { position: relative; padding-top: 15px; font-size: 11px; color: var(--muted-2);
+                   text-align: left; line-height: 1.35; }
+.ct-card .c-step::before { content: ''; position: absolute; left: 0; top: 3px; width: 9px; height: 9px;
+                            border-radius: 50%; background: #fff; border: 2px solid #d8d1c2; z-index: 2; }
+.ct-card .c-step::after { content: ''; position: absolute; left: 9px; top: 7px; right: 0; height: 2px;
+                           background: #e3ddcf; z-index: 1; }
+.ct-card .c-step:last-child::after { display: none; }
+.ct-card .c-step small { display: block; font-size: 10px; color: var(--muted-2); font-weight: 400;
+                         margin-top: 1px; font-variant-numeric: tabular-nums; }
+.ct-card .c-step.s-done { color: #5a6f64; }
+.ct-card .c-step.s-done::before { background: var(--ok); border-color: var(--ok); }
+.ct-card .c-step.s-done::after { background: #cde5d8; }
+.ct-card .c-step.s-now { color: #9a6a10; font-weight: 600; }
+.ct-card .c-step.s-now::before { background: #b97f1f; border-color: #b97f1f;
+                                 box-shadow: 0 0 0 4px rgba(185,127,31,.16); }
+.ct-card .c-step.s-now small { color: inherit; opacity: .85; }
+.ct-card .c-step.s-err { color: var(--bad); font-weight: 600; }
+.ct-card .c-step.s-err::before { background: var(--bad); border-color: var(--bad);
+                                 box-shadow: 0 0 0 4px rgba(192,57,43,.14); }
+.ct-card .c-step.s-err small { color: inherit; opacity: .85; }
+.ct-card .c-step.s-todo::after { background: repeating-linear-gradient(90deg, #e3ddcf 0 4px, transparent 4px 8px); }
+
+/* —— 已签：签名缩略 + 签署人（核对信息，次要层级） —— */
+.ct-card .c-sigrow { display: flex; align-items: center; gap: 10px; margin: 10px 16px 0 17px;
+                     padding: 8px 11px; background: #f7faf8; border: 1px solid #dfece4; border-radius: 9px; }
+.ct-card .c-sig { width: 74px; height: 28px; border-color: #d5e3da; border-radius: 5px;
+                  background: #eef4f0; }
+.ct-card .c-sig img { max-width: 66px; max-height: 22px; }
+.ct-card .c-sigmeta { flex: 1; min-width: 0; font-size: 11.5px; color: #5a6f64; line-height: 1.55;
+                      overflow: hidden; text-overflow: ellipsis; }
+/* 签名图 404 时不留左缩略框，文字左对齐 */
+.ct-card .c-sigmeta.alone { margin-left: 0; }
+.ct-card .c-sigmeta b { color: #1f2d26; font-weight: 600; }
+.ct-card .c-sigmeta .mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--muted); }
+.ct-card .c-rv { font-weight: 600; }
+.ct-card .c-rv.warn { color: #9a6a10; }
+.ct-card .c-rv.ok { color: var(--ok); }
+
+/* —— 提示条：只在该状态出现，一句话，不与按钮抢行 —— */
+.ct-card .c-hint { display: flex; align-items: flex-start; gap: 7px; margin: 10px 16px 0 17px;
+                   padding: 8px 11px; border-radius: 8px; font-size: 12px; line-height: 1.5; }
+.ct-card .c-hint b { font-weight: 600; }
+.ct-card .c-hint-ic { flex: none; font-size: 13px; display: flex; margin-top: 1px; }
+.ct-card .c-hint.wait { background: var(--ai-bg); color: #8a5d12; border: 1px solid #ecd9ae; }
+.ct-card .c-hint.err { background: var(--bad-bg); color: #96301f; border: 1px solid #f2cbc5; }
+.ct-card .c-hint.off { background: #f6f4ee; color: #6f685c; border: 1px dashed #ddd6c8; }
+
+/* —— ④ Footer：操作分级 —— */
+.ct-card .c-row4 { margin: 12px 16px 13px 17px; padding-top: 11px; border-top: 1px solid #f0ece2;
+                   gap: 6px; flex-wrap: nowrap; }
+/* 编号：空间够就完整显示，不够就整块隐藏（省略号只剩「NO.2026…」反而更没用） */
+.ct-card .c-row4 .c-no { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px;
+                         color: var(--muted-2); letter-spacing: .2px; white-space: nowrap;
+                         overflow: hidden; min-width: 0; flex: 0 1 auto; margin-right: auto; }
+.ct-card .c-row4 .c-no::before { content: 'NO.'; }
+.ct-card .c-row4 .btn { flex: none; white-space: nowrap; }
+.ct-card .c-more-btn { padding: 6px 9px; line-height: 1; letter-spacing: 1px; }
+.ct-card .c-more-btn.on { background: #f0ede4; border-color: #cfc6b3; color: var(--ink); }
+
+/* 低频操作：卡片内联展开（.ct-card 有 overflow:hidden，absolute 弹层会被裁掉） */
+.ct-card .c-more { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 16px 13px 17px;
+                   padding: 9px 11px; background: #f7f5ef; border: 1px solid #ece7db;
+                   border-radius: 9px; }
+.ct-card .c-more a { font-size: 12px; color: #3a3a35; background: #fff; border: 1px solid var(--line);
+                     border-radius: 6px; padding: 5px 10px; cursor: pointer; white-space: nowrap;
+                     transition: background .15s, border-color .15s; }
+.ct-card .c-more a:hover { background: #fdfcfa; border-color: #c5bda9; }
+.ct-card .c-more a.warn { color: var(--bad); border-color: #f2cbc5; background: #fdf7f6; }
+.ct-card .c-more a.warn:hover { background: var(--bad-bg); }
+
+/* 窄屏：stepper 字号与金额略收，避免 4 列挤压 */
+@media (max-width: 760px) {
+  .ct-card .c-amt-num { font-size: 22px; }
+  .ct-card .c-who-nm { max-width: 120px; }
+  .ct-card .c-step { font-size: 10.5px; }
+}
+

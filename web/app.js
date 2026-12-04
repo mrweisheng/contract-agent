@@ -246,11 +246,7 @@ const app = createApp({
       sealOn.value = true;   // 切业务/口岸恢复默认勾选：取消勾选态不跨业务沿用，防带着「不盖章」误生成
       clearTimeout(pvHitTimer); clearPvHit(); pvHit = null;  // 切类型清联动：旧 key 在新锚点表里语义已失效
       schedulePreview(30, true);
-      if (it.key === "settlement") {
-        if (!st.tRows.length) stDefaults();      // 常规项目模板：金额留空
-        stFetchRate();
-        stSchedulePreview();                     // 右侧立即出模板稿
-      }
+      if (it.key === "settlement") stEnter();   // 首次进页铺默认模板；之后离开再回来保留已填内容（四业务一致）
     }
 
     /* ---------- 字段三态 ---------- */
@@ -1224,6 +1220,7 @@ const app = createApp({
       nextPay: { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null },
     });
     const stSrcOpen = ref(false);   // 业务资料默认收起，点卡头展开/收回（同台账 AI 快速导入）
+    let stInit = false;   // 结算单表单是否已铺过默认模板（见 stEnter）；不能拿「合同行为空」代替——续期本就没有合同行
     // 与抬头那 5 枚单选牌取值一一对应（模板里的 v-model 同源，改动需同步）
     /* 结算类型标签按业务定制（2026-11-16）：高才收款节点是 定金→第二期→第三期（批准函后），
        没有「收尾款」的说法；两地牌/车辆维持原五标签。 */
@@ -1673,6 +1670,7 @@ const app = createApp({
       channel: (() => { try { return localStorage.getItem("hx.ct.channel") === "offline" ? "offline" : "online"; } catch { return "online"; } })(),
       view: (() => { try { return localStorage.getItem("hx.ct.view") === "list" ? "list" : "card"; } catch { return "card"; } })(),
       loading: false, error: "", items: [], total: 0, fetched: false,
+      moreNo: "",   // 「⋯」低频操作菜单展开中的合同编号（卡片内联展开，规避 .ct-card overflow:hidden 裁切）
     });
     // 在线/线下是主视图（2026-11-28）：线下＝未同步合同（打印后现场签署）。
     // 状态页签（全部/已签/待签/复核提醒）只在在线视图生效，线下视图单列展示。
@@ -1698,7 +1696,7 @@ const app = createApp({
     });
     const ctEmpty = computed(() => ct.fetched && !ct.loading && !ct.error && !ctItems.value.length);
     async function ctFetch() {
-      ct.loading = true; ct.error = "";
+      ct.loading = true; ct.error = ""; ct.moreNo = "";
       const q = new URLSearchParams();
       if (ct.from) q.set("date_from", ct.from);
       if (ct.to) q.set("date_to", ct.to);
@@ -1723,9 +1721,10 @@ const app = createApp({
       ct.view = v === "list" ? "list" : "card";
       try { localStorage.setItem("hx.ct.view", ct.view); } catch {}
     }
-    function ctSetStatus(s) { ct.status = s; }
+    function ctSetStatus(s) { ct.status = s; ct.moreNo = ""; }
     function ctSetChannel(v) {
       ct.channel = v === "offline" ? "offline" : "online";
+      ct.moreNo = "";
       try { localStorage.setItem("hx.ct.channel", ct.channel); } catch {}
     }
     // 卡片左缘色条：线下=灰 / 待签=琥珀 / 已签=绿 / 需补正=红——先于文字传达状态
@@ -1749,6 +1748,63 @@ const app = createApp({
       done: { t: "资料已齐全", c: "ok" },
     };
     function ctDoc(h) { return CT_DOC[h.doc_status] || CT_DOC.none; }
+
+    /* ---------- 卡片生命周期 stepper（2026-12-04 重设计）----------
+     * 生成 → 同步 → 签署 → 资料，四段固定。全部字段接口现成，不需后端补：
+     *   created_at / admin_synced_at / signed_at / doc_status。
+     * 「签署」节点用 signed_at（客户实际签约时间），不是 form.sign_date（纸面日期）。
+     * 线下合同永不进小程序 → 同步/签署/资料三节点恒为待办。 */
+    function ctLife(h) {
+      const synced = ctIsSynced(h);
+      const doc = h.doc_status || "none";
+      const steps = [
+        { key: "gen", label: "生成", state: "done", sub: ctShortDate(h.created_at) },
+        synced
+          ? { key: "sync", label: "同步", state: "done", sub: ctShortDate(h.admin_synced_at) }
+          : { key: "sync", label: "同步", state: "now", sub: "待处理" },
+        h.signed
+          ? { key: "sign", label: "签署", state: "done", sub: ctShortDate(h.signed_at) }
+          : { key: "sign", label: "签署", state: synced ? "now" : "todo", sub: synced ? "等待中" : "" },
+        { key: "doc", label: "资料", state: ctDocStep(doc, synced), sub: ctDocStepSub(doc, synced) },
+      ];
+      // 当前环节序号（1 起）：用于「合同进度 · 第 N / 4 步」
+      let cur = 1;
+      for (let i = 1; i < steps.length; i++) if (steps[i].state !== "done") { cur = i + 1; break; }
+      if (steps.every(s => s.state === "done")) cur = 4;
+      return { steps, cur, done: steps.every(s => s.state === "done") };
+    }
+    // 资料节点：未同步=待办；已同步按 doc_status 映射
+    function ctDocStep(doc, synced) {
+      if (!synced) return "todo";
+      if (doc === "correction") return "err";
+      if (doc === "done") return "done";
+      if (doc === "reviewing") return "now";
+      return "todo";   // none / draft：还没开始
+    }
+    function ctDocStepSub(doc, synced) {
+      if (!synced) return "";
+      return ({ none: "未开始", draft: "待提交", reviewing: "审核中",
+                correction: "需补正", done: "已齐全" })[doc] || "";
+    }
+    // 2026-11-25 → 11-25（stepper 节点只到日，不带时分）
+    function ctShortDate(s) { return String(s || "").slice(5, 10); }
+    // 右上状态徽章：与左缘色条、stepper 末端节点三重编码同一状态
+    function ctBadge(h) {
+      if (!ctIsSynced(h)) return { t: "线下 · 未同步", c: "off" };
+      if (h.doc_status === "correction") return { t: "资料需补正", c: "bad" };
+      return h.signed ? { t: "已签署", c: "ok" } : { t: "待签署", c: "wait" };
+    }
+    // 金额口径标签：按业务走 fee_total_label，不能一律写「合同金额」
+    const BIZ_AMT_LAB = {
+      car: "车辆总售价", car_buy: "车辆购买总价",
+      transfer_gx: "服务总费用", transfer_ns: "服务总费用",
+      new_port: "服务总费用", immigration: "服务费",
+    };
+    function ctAmtLab(h) { return BIZ_AMT_LAB[h.type] || "合同金额"; }
+    // 「⋯」菜单：同一时间只开一张；再点收起。切页签/查询时自动收起。
+    function ctToggleMore(no) { ct.moreNo = ct.moreNo === no ? "" : no; }
+    function ctCloseMore() { if (ct.moreNo) ct.moreNo = ""; }
+
     // 签名图 URL 带签署时间版本：重置后重新签署会生成新图，避免浏览器命中旧缓存
     function ctSigUrl(no, v) {
       const ver = String(v || "").replace(/\D/g, "");
@@ -2222,7 +2278,6 @@ const app = createApp({
         .map(([name, d]) => ({ name, cny: d.cny ?? null, hkd: d.hkd ?? null,
                                gift: false, cnyAuto: false, hkdAuto: false, base: null }));
     }
-    let stBizApplied = "两地牌";   // v-model 先改 st.biz，@change 后到——比较"已应用"标记，不能用当前值
     function stRenewPresetRows() {
       // 预置行人民币侧随建随折（有汇率时），让固定费用打开即见折算值；
       // base 锁 hkd（预置金额是港币），之后与普通行完全同款走通用联动
@@ -2256,40 +2311,17 @@ const app = createApp({
     }
     function stRenewGift(f) { stSetRenewMark(f, "gift"); }
     function stRenewPaid(f) { stSetRenewMark(f, "paid"); }
+    /* 切业务（2026-12-03 业务定稿）：金额区整体回到该业务默认态，四个方向一条规则。
+       跟业务走的（结算类型 + 金额区，含杂费/实收/减免/下次需付）一律走 stBodyDefaults 这一份清单；
+       跟客户走的抬头（群名/客户/日期/口岸/车辆信息/续期类型）不动，只有「清空」才清。
+       此前「三家互切保留金额、只换杂费」与实际用法（切了业务＝新的一张）对不上，9362e2c 漏清也出在这。
+       已选中的业务再点＝无操作：解析会直接改 st.biz，按钮已是选中态，再点不能清掉刚回填的数据。 */
     function stSetBiz(biz) {
-      if (stBizApplied === biz) return;
-      stBizApplied = biz;
-      const wasRenew = st.biz === "续期";
+      if (st.biz === biz) return;
       st.biz = biz;
-      if (biz === "续期") {
-        // 续期收费（2026-11-18 纯新增）：无合同内款项、无解析，费用=固定清单勾选制，单港币
-        st.tRows = []; st.rRows = []; st.uRows = []; st.deds = [];
-        st.paid = [{ name: "", amount: null, currency: "HKD" }];
-        st.fees = stRenewPresetRows();
-        st.settle_type = ST_DEFAULT_SETTLE["续期"];
-        st.settle_custom = "";
-      } else {
-        st.fees = stFeePresetRows(biz);   // 切换即重置为该业务默认杂费（业务定稿：清空重置）
-        if (wasRenew) {
-          // 从续期切回：续期不产生行数据，恢复该业务默认行模型与默认结算类型（整体回到默认态）
-          st.tRows = [stBlankRow("总价")];
-          st.rRows = [stBlankRow("定金")];
-          st.uRows = [stBlankRow(ST_DEFAULT_SETTLE[biz] || "收尾款")];
-          st.settle_type = ST_DEFAULT_SETTLE[biz];
-          st.paid = [{ name: "", amount: null, currency: "HKD" }];   // 实收/杂费实收共用：续期填的必须带走，不得漏到别的业务
-          st.deds = [];
-          st.nextPay = { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
-          stFollowTail();
-        }
-        // 当前结算类型不在目标业务标签组里（含从续期带来的「杂费结算」落到高才等）→ 回默认，
-        // 避免整组无选中（6f3c362 同类病根，这里顺手治了）
-        if (!stPresets.value.includes(st.settle_type)) {
-          st.settle_type = ST_DEFAULT_SETTLE[biz];
-          stFollowTail();
-        }
-      }
+      stBodyDefaults();
       const bizName = { "两地牌": "两地牌", "车辆": "车辆", "高才": "高才移民", "续期": "续期收费" }[biz] || biz;
-      toast(`已切换到${bizName}业务，杂费已重置为该业务默认项`, "ok");
+      toast(`已切换到${bizName}业务，金额已清空`, "ok");
       stSchedulePreview();
     }
     /* 「本次收款」行名跟随选中的结算类型标签（2026-11-15 业务定稿）：
@@ -2299,28 +2331,40 @@ const app = createApp({
         st.uRows[0].label = st.settle_type;
       }
     }
-    function stDefaults() {
+    /* 表单复位分两段（2026-12-03）：跟客户走的抬头只有「清空」才动，跟业务走的「清空」与切业务共用。
+       stBodyDefaults 是金额区复位的唯一清单——新增金额字段写进这里，切业务就自动清掉，
+       不必（也不许）在别处再手写一份「要清哪几样」（9362e2c 漏清实收的病根）。 */
+    function stHeadDefaults() {
       const d = new Date();
-      st.group = ""; st.customer = ""; st.port = "深圳湾"; st.settle_type = ST_DEFAULT_SETTLE[st.biz];
-      st.settle_custom = "";
+      st.group = ""; st.customer = ""; st.port = "深圳湾";
       st.vehicle = "";
       st.renewType = "两地牌续期";
       st.date = `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+    }
+    function stBodyDefaults() {
+      st.settle_type = ST_DEFAULT_SETTLE[st.biz];
+      st.settle_custom = "";
+      st.deds = [];   // 减免区：解析到才显示，空则整区隐藏
+      st.paid = [{ name: "", amount: null, currency: "HKD" }];
+      st.nextPay = { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
       if (st.biz === "续期") {
         // 续期收费：无合同内款项，费用=固定清单（默认全不勾）
-        st.tRows = []; st.rRows = []; st.uRows = []; st.deds = [];
+        st.tRows = []; st.rRows = []; st.uRows = [];
         st.fees = stRenewPresetRows();
-        st.paid = [{ name: "", amount: null, currency: "HKD" }];
-        st.nextPay = { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
         return;
       }
       st.tRows = [stBlankRow("总价")];
       st.rRows = [stBlankRow("定金")];
       st.uRows = [stBlankRow(ST_DEFAULT_SETTLE[st.biz])];
       st.fees = stFeePresetRows(st.biz);
-      st.deds = [];   // 减免区：解析到才显示，空则整区隐藏
-      st.paid = [{ name: "", amount: null, currency: "HKD" }];
-      st.nextPay = { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
+    }
+    function stDefaults() { stHeadDefaults(); stBodyDefaults(); }
+    /* 进结算单页（selectMenu 调用）：首次进才铺默认模板，之后离开再回来保留已填内容——四个业务一致。
+       以前拿「合同行为空」当还没初始化，续期本就没有合同行，每次回到本页都被整表清空（2026-12-04 修）。 */
+    function stEnter() {
+      if (!stInit) { stInit = true; stDefaults(); }
+      stFetchRate();
+      stSchedulePreview();                     // 右侧立即出模板稿
     }
 
     async function stFetchRate(day) {
@@ -2717,6 +2761,7 @@ const app = createApp({
       ctResetTarget, ctResetting, ctAskReset, ctAskResetByNo, ctCancelReset, ctConfirmReset,
       ctCleanTarget, ctCleaning, ctAskClean, ctCancelClean, ctConfirmClean,
       ctIsSynced, ctSetChannel, ctChCounts, ctSpine, ctDoc, ctAskSync, gbAskSync, ctCancelSync,
+      ctLife, ctBadge, ctAmtLab, ctToggleMore, ctCloseMore,
       bizBand, bizIc,
       ctConfirmSync, ctSyncTarget, ctSyncing, dw, dwGroups, dwDoc, dwOpen, dwClose, dwFileUrl,
       dwReview, dwPickUpload, dwOnFile, dwSaveInfo, dwStText, dwStCls, dwFileInput,
@@ -2817,6 +2862,8 @@ const app = createApp({
         <div class="ct-grid" v-else-if="ctItems.length && ct.view === 'card'">
           <article class="ct-card" :class="ctSpine(h)" v-for="h in ctItems" :key="h.no">
             <span class="c-bizband" :style="{ background: bizBand(h) }"></span>
+
+            <!-- ① Header：身份 + 状态徽章（位置恒定，扫视靠位置定位） -->
             <div class="c-row1">
               <span class="c-bizic" :style="{ background: bizBand(h) + '1f' }">{{ bizIc(h) }}</span>
               <div class="c-hgroup">
@@ -2824,50 +2871,85 @@ const app = createApp({
                 <div class="c-facts" v-if="h.key_facts && h.key_facts.length">
                   <span class="c-fact" v-for="(f, i) in h.key_facts" :key="i">{{ f }}</span>
                 </div>
-                <div class="c-client">客戶：{{ h.client || '—' }}</div>
               </div>
+              <span class="c-badge" :class="'b-' + ctBadge(h).c">{{ ctBadge(h).t }}</span>
+            </div>
+
+            <!-- ② Body：金额是唯一视觉焦点（只放总金额，不挂订金/分期/签署日） -->
+            <div class="c-amtrow">
               <div class="c-amount" :class="{ empty: !h.amount }">
                 <div class="c-amt-num" v-if="h.amount"><small>{{ h.currency === 'CNY' ? '¥' : 'HK$' }}</small>{{ commas(h.amount) }}</div>
                 <div class="c-amt-num" v-else>—</div>
-                <div class="c-amt-lab">合同金额</div>
+                <div class="c-amt-lab">{{ ctAmtLab(h) }}</div>
+              </div>
+              <div class="c-who">
+                <div class="c-who-lab">客户</div>
+                <div class="c-who-nm">{{ h.client || '—' }}</div>
               </div>
             </div>
-            <div class="c-row2">
-              <span class="c-no">NO.{{ h.no }}</span><span class="c-sep">·</span>
-              <span>生成 {{ ctShortTime(h.created_at) }}</span><span class="c-sep">·</span>
-              <span class="c-flag" :class="ctIsSynced(h) ? 'online' : 'offline'">{{ ctIsSynced(h) ? '在线 · 已同步' : '线下 · 未同步' }}</span>
-              <span v-if="h.review_status === 'warn'" class="ct-tag warn" title="AI 复核有提示">复核提醒</span>
-              <span v-else-if="h.review_status === 'pass'" class="ct-tag ok" title="AI 复核通过">复核过</span>
+
+            <!-- ③ 生命周期 stepper：生成 → 同步 → 签署 → 资料 -->
+            <div class="c-life">
+              <div class="c-life-h">
+                <span class="c-life-t">合同进度</span>
+                <span class="c-life-n" v-if="ctLife(h).done">已走完</span>
+                <span class="c-life-n" v-else>第 {{ ctLife(h).cur }} / 4 步</span>
+              </div>
+              <div class="c-steps">
+                <div class="c-step" v-for="s in ctLife(h).steps" :key="s.key" :class="'s-' + s.state">
+                  {{ s.label }}<small v-if="s.sub">{{ s.sub }}</small>
+                </div>
+              </div>
             </div>
 
-            <!-- 签署/资料状态行：签名缩略化，签名图是核对信息不是卡片主角 -->
-            <div class="c-row3" v-if="h.signed">
+            <!-- 已签：签名缩略图 + 签署人（核对信息，次要层级）。签名图 404 时整块不渲染，不留空框 -->
+            <div class="c-sigrow" v-if="h.signed">
               <span class="c-sig" v-if="!h._sigErr" @click="ctOpenSig(h)" title="点击查看签名大图">
                 <img :src="ctSigUrl(h.no, h.signed_at)" loading="lazy" draggable="false" alt=""
                      @error="h._sigErr = true"></span>
-              <span class="c-siger"><i>签署</i><b>{{ ctNickFallback(h) }}</b><span
-                    v-if="h.signer_phone"> · {{ ctPhone(h.signer_phone) }}</span> · {{ ctShortTime(h.signed_at) }}</span>
-              <span class="ct-tag sign">已签</span>
-              <span v-if="ctIsSynced(h)" class="c-docpill" :class="'p-' + ctDoc(h).c"
-                    title="点击审核办理资料" @click="dwOpen(h)">{{ ctDoc(h).t }}</span>
+              <div class="c-sigmeta" :class="{ alone: h._sigErr }">
+                <b>{{ ctNickFallback(h) }}</b><span v-if="h.signer_phone"> · <span class="mono">{{ ctPhone(h.signer_phone) }}</span></span><br>
+                签署于 {{ ctShortTime(h.signed_at) }}<template v-if="h.review_status === 'warn'"> · <span class="c-rv warn">复核提醒</span></template><template v-else-if="h.review_status === 'pass'"> · <span class="c-rv ok">复核通过</span></template>
+              </div>
             </div>
-            <div class="c-waitstrip" v-else-if="ctIsSynced(h)">
-              <span class="c-pen" v-html="icon('pen', 'ct-pen-ic')"></span>
-              <span class="c-waittext">等待客户在小程序手写签名<small>转发后客户签署即回传</small></span>
-            </div>
-            <div class="c-offstrip" v-else>🖨 线下合同 · 打印后现场签署，系统不记录纸面签署状态</div>
 
+            <!-- 提示条：只在该状态出现，一句话 -->
+            <div class="c-hint wait" v-if="!h.signed && ctIsSynced(h)">
+              <span class="c-hint-ic" v-html="icon('pen', 'ct-pen-ic')"></span>
+              <span>已同步给管理员，<b>转发给客户后签署即回传</b></span>
+            </div>
+            <div class="c-hint off" v-else-if="!ctIsSynced(h)">
+              <span class="c-hint-ic">🖨</span>
+              <span>打印后现场签署，<b>系统不记录纸面签署状态</b></span>
+            </div>
+            <div class="c-hint err" v-else-if="h.doc_status === 'correction'">
+              <span class="c-hint-ic">⚠</span>
+              <span><b>办理资料需补正</b>，点击「处理补正」逐张查看退回项</span>
+            </div>
+
+            <!-- ④ Footer：操作分级——1 主 + 2 次要 + ⋯ 收纳低频/危险 -->
             <div class="c-row4">
-              <span class="c-act-hint" v-if="!h.signed && ctIsSynced(h)">同步后由管理员在小程序转发给客户</span>
+              <span class="c-no" :title="'NO.' + h.no">{{ h.no }}</span>
               <span class="spacer"></span>
-              <button v-if="!ctIsSynced(h)" class="btn sm gold" @click="ctAskSync(h)">同步给管理员 ↗</button>
-              <button v-if="ctIsSynced(h) && h.signed" class="btn sm" @click="dwOpen(h)">资料审核</button>
               <button class="btn sm ghost" @click="ctWord(h)">Word</button>
               <button class="btn sm ghost" :disabled="pdfBusy" @click="ctPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button>
-              <button v-if="h.signed" class="btn sm ghost ct-row-reset" @click="ctAskReset(h)"
-                      title="重置签署：清除已签状态并解绑微信用户，可重新分享签署">重置签署</button>
-              <button v-if="ctIsSynced(h)" class="btn sm ghost ct-row-clean" @click="ctAskClean(h)"
-                      title="清理测试痕迹：撤销签署并清空办理资料，恢复待签署（重测用）">清理测试</button>
+              <button v-if="!ctIsSynced(h)" class="btn sm gold" @click="ctAskSync(h)"
+                      title="同步给管理员，由管理员在小程序转发给客户签署">同步 ↗</button>
+              <button v-if="ctIsSynced(h) && h.signed" class="btn sm"
+                      :class="h.doc_status === 'correction' ? 'gold' : 'primary'"
+                      @click="dwOpen(h)">{{ h.doc_status === 'correction' ? '处理补正' : '资料审核' }}</button>
+              <button v-if="ctIsSynced(h) || h.signed" class="btn sm ghost c-more-btn"
+                      :class="{ on: ct.moreNo === h.no }" @click="ctToggleMore(h.no)"
+                      title="更多操作">⋯</button>
+            </div>
+
+            <!-- 低频操作：卡片内联展开（不用 absolute，避免被 .ct-card overflow:hidden 裁掉） -->
+            <div class="c-more" v-if="ct.moreNo === h.no">
+              <a v-if="h.signed" @click="ctOpenSig(h); ctCloseMore()">查看签名大图</a>
+              <a v-if="h.signed" @click="ctAskReset(h); ctCloseMore()"
+                 title="清除已签状态并解绑微信用户，可重新分享签署">重置签署</a>
+              <a v-if="ctIsSynced(h)" class="warn" @click="ctAskClean(h); ctCloseMore()"
+                 title="撤销签署并清空办理资料，恢复待签署（重测用）">清理测试痕迹</a>
             </div>
           </article>
         </div>
@@ -3115,7 +3197,7 @@ const app = createApp({
           <div class="card-body st-head-compact">
             <div class="st-head-row">
               <span class="hl" title="业务类型：决定口岸/车辆信息与默认杂费"><span v-html="icon('tag','st-ic')" style="color:#8b5cf6"></span></span>
-              <span class="st-biz-group" title="切换业务类型：影响口岸/车辆信息与默认杂费">
+              <span class="st-biz-group" title="切换业务类型：金额清空，抬头保留">
                 <button type="button" :class="{ on: st.biz === '两地牌' }" @click="stSetBiz('两地牌')">两地牌</button>
                 <button type="button" :class="{ on: st.biz === '车辆' }" @click="stSetBiz('车辆')">车辆</button>
                 <button type="button" :class="{ on: st.biz === '高才' }" @click="stSetBiz('高才')">高才移民</button>
