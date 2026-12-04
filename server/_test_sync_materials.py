@@ -231,10 +231,17 @@ hk_id2 = item_by_key("20261127005", "hk_id")
 res = materials_api.staff_review("20261127005", hk_id2["id"], {"action": "reject", "reason": "照片模糊，请重拍"})
 check(res["item"]["status"] == "rejected" and "模糊" in res["item"]["reject_reason"], "退回必填原因并留痕")
 check(res["doc_status"] == "correction", "有退回 → doc_status=correction")
+# doc_rejected_bulk（2026-12-04）：小程序列表卡「N 項需補正」用，口径必须与 correction 判定一致
+rj = materials_api.doc_rejected_bulk(["20261127005"])
+check(rj.get("20261127005") == 1, "doc_rejected_bulk：1 项必填被退回 → 1")
+check(materials_api.doc_status_bulk(["20261127005"]).get("20261127005") == "correction",
+      "doc_rejected_bulk>0 时 doc_status 必为 correction（两处口径不打架）")
 check(raises_http(lambda: materials_api.staff_review("20261127005", hk_id2["id"], {"action": "reject", "reason": "x"}), 422),
       "只有待核验项可审核（rejected 不能重复审）")
 res = materials_api.my_upload("20261127005", hk_id2["id"], FakeFile(PNG), u2)
 check(res["item"]["status"] == "pending" and not res["item"]["reject_reason"], "客户重传 → 回到待核验，原因清空")
+check(materials_api.doc_rejected_bulk(["20261127005"]).get("20261127005") == 0,
+      "doc_rejected_bulk：重传后退回数归 0")
 materials_api.staff_review("20261127005", hk_id2["id"], {"action": "approve"})
 materials_api.staff_review("20261127005", hk_lic["id"], {"action": "approve"})
 materials_api.staff_review("20261127005", addr["id"], {"action": "approve"})

@@ -66,6 +66,7 @@ def my_contracts(user: dict = Depends(_current_user), limit: int = 100):
         total, rows = store.contracts_by_user(user["id"], limit)
     doc_stats = materials_api.doc_status_bulk([r["no"] for r in rows])
     doc_progress = materials_api.doc_progress_bulk([r["no"] for r in rows])
+    doc_rejected = materials_api.doc_rejected_bulk([r["no"] for r in rows])
     from .routes import _contract_key_facts
     return {"total": total, "items": [{
         "no": r["no"],
@@ -81,6 +82,8 @@ def my_contracts(user: dict = Depends(_current_user), limit: int = 100):
         # 必填资料齐备进度（列表卡进度点）：done=已满足必填数，total=必填总数
         "doc_total": (doc_progress.get(r["no"]) or {}).get("total", 0),
         "doc_done": (doc_progress.get(r["no"]) or {}).get("done", 0),
+        # 被退回的资料项数（口径同 doc_status=correction）：列表卡「N 項需補正」用
+        "doc_rejected": doc_rejected.get(r["no"], 0),
         # 前端判「签没签」直接看 signed（signed_at 仅供展示时间）
         "signed": bool(r.get("signed_path")),
         "signed_at": r.get("signed_at") or "",

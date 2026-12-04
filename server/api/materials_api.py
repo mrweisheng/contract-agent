@@ -214,6 +214,29 @@ def doc_status_bulk(nos: list) -> dict:
     return out
 
 
+def doc_rejected_bulk(nos: list) -> dict:
+    """被退回的资料项数：{no: n}。
+
+    口径与 _derive_doc_status 判定 correction 完全一致——只数「必填且非按需」项里
+    status='rejected' 的条数，因此 doc_status='correction' 时必有 n>=1，两处不会打架。
+    供小程序列表卡显示「N 項需補正」（2026-12-04）；不返回退回原因，手机屏放不下且
+    用户看到原因也无法在列表上处理，原因留给资料页。
+    """
+    nos = [n for n in dict.fromkeys(nos or []) if n]
+    if not nos:
+        return {}
+    marks = ",".join("?" * len(nos))
+    with store._conn() as c:
+        rows = c.execute(
+            f"SELECT gen_no,status,required,conditional FROM doc_items "
+            f"WHERE gen_no IN ({marks})", nos).fetchall()
+    out = {no: 0 for no in nos}
+    for r in rows:
+        if r["status"] == "rejected" and r["required"] and not r["conditional"]:
+            out[r["gen_no"]] = out.get(r["gen_no"], 0) + 1
+    return out
+
+
 def _required_unsatisfied(items: list) -> list:
     """未满足的必填（非按需）条目名——提交前的校验口径。"""
     out = []
