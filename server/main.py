@@ -12,6 +12,7 @@ from api.routes import router
 from api.open_api import router as open_router
 from api.users_api import router as users_router
 from api.my_api import router as my_router
+from api.forward_api import router as forward_router
 from api.receipts import router as receipts_router
 from api.materials_api import router as materials_router
 
@@ -49,6 +50,7 @@ app.include_router(router)
 app.include_router(open_router)
 app.include_router(users_router)
 app.include_router(my_router)
+app.include_router(forward_router)
 app.include_router(receipts_router)
 app.include_router(materials_router)
 store.init()

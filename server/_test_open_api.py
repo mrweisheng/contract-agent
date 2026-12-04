@@ -255,9 +255,13 @@ check(d_cb["type_label"] == "收车（香港车辆购买）", "详情 type_label
 check(isinstance(d_cb["blocks"], list) and d_cb["blocks"], "car_buy 详情 blocks 可用")
 check(d_cb["content"]["payment"]["mode"] == "car_buy"
       and len(d_cb["content"]["payment"]["installments"]) == 2, "car_buy 详情带固定两期付款结构")
-rows_cb = open_api.list_contracts(type="car_buy")
+# 2026-12-04：对外全量列表下线（钥匙全局共享，能列全量＝能拖库），列表只剩小程序管理台这一条路
+check(not hasattr(open_api, "list_contracts"), "对外全量列表接口已下线")
+from api import my_api as _my_api
+_adm = store.user_update(store.user_upsert_by_openid("o_open_test_adm")["id"], role="admin")
+rows_cb = _my_api.my_contracts(_adm, type="car_buy")
 check(rows_cb["total"] >= 1 and all(i["type"] == "car_buy" for i in rows_cb["items"]),
-      "列表接口 type=car_buy 过滤")
+      "管理台列表 type=car_buy 过滤")
 cb_signed = os.path.join(TMP, "20261118测试卖方收车-已签.docx")
 open_api.apply_signature(cb_path, cb_signed, sig_bytes)
 doc_cb_d = Document(cb_signed)
@@ -303,21 +307,23 @@ for _no, _created, _client in ((OLD_NO, "2026-11-21 23:59:59", "历史客户"),
     if _no == EDGE_NO:
         store.sync_to_admin(EDGE_NO)
 
-lst = open_api.list_contracts(limit=200)
+lst = _my_api.my_contracts(_adm, limit=200)
 nos = [i["no"] for i in lst["items"]]
-check(OLD_NO not in nos, "列表不返回 11-21 的历史单")
-check(EDGE_NO in nos, "列表返回 11-22 当天的边界单（含当天）")
-check(all(i["created_at"][:10] >= "2026-11-22" for i in lst["items"]), "列表全部落在可见起始日之后")
+check(OLD_NO not in nos, "管理台列表不返回 11-21 的历史单")
+check(EDGE_NO in nos, "管理台列表返回 11-22 当天的边界单（含当天）")
+check(all(i["created_at"][:10] >= "2026-11-22" for i in lst["items"]), "管理台列表全部落在可见起始日之后")
 check(lst["total"] == len(nos), "total 与返回条数一致（下限截断前）")
 
 for label, fn in (("详情", lambda: open_api.contract_detail(OLD_NO)),
                   ("下载", lambda: open_api.contract_file(OLD_NO)),
-                  ("签名图", lambda: open_api.contract_signature_image(OLD_NO)),
-                  ("签名回传", lambda: open_api.contract_signature(OLD_NO, {"image": "data:image/png;base64,AAAA"}))):
+                  ("签名图", lambda: open_api.contract_signature_image(OLD_NO))):
     try:
         fn(); check(False, f"历史单{label}应 404")
     except _HE as ex:
         check(ex.status_code == 404, f"历史单{label} → 404（与不存在同语义）")
+check(not hasattr(open_api, "contract_signature"), "对外签名回传接口已下线（签署只走登录态 me 接口）")
+check(not any("POST" in (getattr(r, "methods", None) or ())
+              for r in open_api.router.routes if hasattr(r, "methods")), "对外接口已无任何写操作")
 
 # 边界单正常可用
 try:

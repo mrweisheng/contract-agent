@@ -1279,6 +1279,14 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
 .ct-chbtn.on { background: #fff; color: var(--ink); font-weight: 700; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
 .ct-chbtn.on i { background: var(--ai-bg); color: #9a6a10; }
 
+/* 转发有效期（2026-12-04）：在线合同状态页签右侧的小输入，改完即存（存服务端，所有管理员共用） */
+.ct-ttl { display: inline-flex; align-items: center; gap: 6px; margin-left: 14px; height: 29px;
+          font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.ct-ttl input { width: 54px; height: 26px; padding: 0 4px; text-align: center; font: inherit; font-size: 13px;
+                color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 6px; }
+.ct-ttl input:disabled { opacity: .55; }
+.ct-ttl input:focus { outline: none; border-color: #d9c48a; box-shadow: 0 0 0 3px rgba(185,143,62,.12); }
+
 /* 左缘状态色条（覆盖旧的顶部色条方案） */
 .ct-card.st-signed::before, .ct-card.st-wait::before, .ct-card.st-correct::before,
 .ct-card.st-offline::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px;

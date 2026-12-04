@@ -24,6 +24,7 @@ from llm.prompts import (extract_messages, parse_payment_messages, review_messag
                          build_summary, settlement_struct_messages)
 from api import store
 from api import materials_api
+from api import forward_api
 from settlement import service as settlement_svc
 from settlement import compute as settlement_compute
 
@@ -596,16 +597,25 @@ def contract_signature_image(no: str):
 
 @router.post("/contracts/{no}/reset-signature")
 def reset_contract_signature(no: str):
-    """管理端测试辅助：撤销签署并解绑微信用户，同一份合同可重新分享/签署。
+    """撤销签署（签错了 / 要重签用）：合同回到「刚生成待签」的状态。
 
-    只清签署状态，不动原合同与编号；「-已签.docx」「-签名.png」先移到
-    OUT_DIR/_signed_reset/<no>/ 留档，再清库，避免误操作丢证据。
+    做四件事，不分步、不勾选（2026-12-04 她定稿）：
+    1. 办理资料全部清掉：清单条目、已传照片、提交时间。照片直接删、不备份——
+       资料属于原签署人，合同换人再签后不能被看到；
+    2. 关掉转发窗口、清打开记录：撤销后必须在小程序重新转发，客户才看得到；
+    3. 「-已签.docx」「-签名.png」移到 OUT_DIR/_signed_reset/<no>/ 留档（这是合同不是资料）；
+    4. 清签署状态并解绑微信用户。
+    原合同与编号不动。
     """
     rec = store.get_gen(no)
     if not rec or rec.get("status") != "ok" or rec.get("is_sample"):
         raise HTTPException(404, "合同不存在")
     if not rec.get("signed_path"):
         raise HTTPException(409, "该合同尚未签署")
+
+    doc_files = materials_api.clear_uploads_dir(no)
+    doc_cleared = store.clear_doc_traces(no)
+    forward_api.clear_on_revoke(no)
 
     base = os.path.splitext(os.path.basename(rec.get("filename") or ""))[0]
     stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
@@ -639,26 +649,27 @@ def reset_contract_signature(no: str):
         _restore_files()
         raise HTTPException(409, "该合同签署状态已变化，请刷新后重试")
 
-    return {"ok": True, "no": no, "backup": [os.path.basename(dst) for _, dst in moved]}
-
-
-@router.post("/contracts/{no}/reset-test-traces")
-def reset_test_traces(no: str):
-    """管理端測試輔助（2026-12-03）：在線合同一鍵清理測試痕跡，恢復到剛生成待簽署——
-    撤銷簽署（「-已簽.docx」「-簽名.png」照舊留檔備份）＋ 清辦理資料
-    （doc_items、已傳照片、doc_submitted_at）。原合同與編號不動。"""
-    rec = store.get_gen(no)
-    if not rec or rec.get("status") != "ok" or rec.get("is_sample"):
-        raise HTTPException(404, "合同不存在")
-    from . import materials_api
-    doc_files = materials_api.clear_uploads_dir(no)
-    doc_cleared = store.clear_doc_traces(no)
-    signature_reset = False
-    if rec.get("signed_path"):
-        reset_contract_signature(no)   # 簽署檔案留檔備份；失敗會自行拋錯
-        signature_reset = True
-    return {"ok": True, "no": no, "signature_reset": signature_reset,
+    return {"ok": True, "no": no, "backup": [os.path.basename(dst) for _, dst in moved],
             "doc_items_cleared": doc_cleared, "doc_files_removed": doc_files}
+
+
+# ==================== 运行参数（工作台可改） ====================
+
+@router.get("/settings")
+def get_settings():
+    """工作台运行参数。目前只有转发有效期（小时）：管理员转发合同后，客户在小程序
+    可读可签的时长，从第一次转发起算（规则见 forward_api）。"""
+    return forward_api.settings()
+
+
+class SettingsReq(BaseModel):
+    forward_ttl_hours: float = Field(gt=0)
+
+
+@router.put("/settings")
+def put_settings(req: SettingsReq):
+    """改运行参数，立即生效（已开的窗口按新时长实时计算，不用重新转发）。"""
+    return {"ok": True, "forward_ttl_hours": forward_api.set_ttl_hours(req.forward_ttl_hours)}
 
 
 # ==================== 收款结算单（独立轻流程，不接合同/编号） ====================

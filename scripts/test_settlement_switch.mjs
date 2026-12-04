@@ -62,7 +62,7 @@ function attach(st) {
     isActive: () => false, selected: { type: "car_sale", port: "" },
     invLeave: rec, cancelPending: rec,
     result: ref(1), extractNotes: ref([1]), warnNotes: ref([1]), nlText: ref("x"),
-    ctFetch: rec, umFetch: rec, invSwitchIn: rec, initForm: rec, initPayment: rec,
+    ctFetch: rec, fwLoad: rec, umFetch: rec, invSwitchIn: rec, initForm: rec, initPayment: rec,
     onlyIssue: ref(true), openPay: ref(1), aiOpen: ref(true), sealOn: ref(false),
     pvHitTimer: 1, clearPvHit: rec, pvHit: {}, schedulePreview: rec, clearTimeout: rec,
   };

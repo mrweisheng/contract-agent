@@ -116,6 +116,33 @@ def init():
             c.execute("ALTER TABLE gens ADD COLUMN doc_submitted_at TEXT DEFAULT ''")
         except Exception:
             pass  # 列已存在
+        # 转发有效期（2026-12-04）：在线合同只有管理员在小程序里转发过才对客户可见，而且限时。
+        # forwarded_at＝当前窗口起点（第一次转发；过期后再转发会重写）；
+        # forward_last_at / forward_last_by / forward_count 只作展示与留痕（累计，不随窗口重置）。
+        for col in ("forwarded_at", "forward_last_at", "forward_last_by"):
+            try:
+                c.execute(f"ALTER TABLE gens ADD COLUMN {col} TEXT DEFAULT ''")
+            except Exception:
+                pass  # 列已存在
+        try:
+            c.execute("ALTER TABLE gens ADD COLUMN forward_count INTEGER DEFAULT 0")
+        except Exception:
+            pass  # 列已存在
+        c.execute("UPDATE gens SET forward_count=0 WHERE forward_count IS NULL")
+        # 窗口内读过未签合同的登录用户：进其「待簽署」列表；合同签署或撤销时清掉
+        c.execute("""CREATE TABLE IF NOT EXISTS pending_opens (
+            gen_no TEXT,
+            user_id INTEGER,
+            first_opened_at TEXT,
+            last_opened_at TEXT,
+            PRIMARY KEY(gen_no, user_id)
+        )""")
+        # 工作台可改的运行参数（键值）：目前只有转发有效期
+        c.execute("""CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT DEFAULT '',
+            updated_at TEXT DEFAULT ''
+        )""")
         c.execute("""CREATE TABLE IF NOT EXISTS fx_rate (
             base TEXT,
             quote TEXT,
@@ -422,7 +449,8 @@ def contracts_query(date_from: str = "", date_to: str = "", client: str = "",
         total = c.execute(f"SELECT COUNT(*) FROM gens WHERE {cond}", args).fetchone()[0]
         rows = c.execute(
             "SELECT no,type,client,mode,currency,filename,created_at,review_status,"
-            "signed_path,signed_at,signed_user_id,admin_sync_status,admin_synced_at,doc_submitted_at "
+            "signed_path,signed_at,signed_user_id,admin_sync_status,admin_synced_at,doc_submitted_at,"
+            "forwarded_at,forward_last_at,forward_last_by,forward_count "
             "FROM gens WHERE " + cond +
             " ORDER BY created_at DESC, id DESC LIMIT ?",
             (*args, limit),
@@ -521,6 +549,74 @@ def bind_signed_user(no: str, uid: int) -> bool:
             "WHERE no=? AND signed_user_id IS NULL AND COALESCE(signed_path,'')<>''",
             (uid, _now(), no))
         return cur.rowcount > 0
+
+
+# ---------- 转发有效期（2026-12-04）：规则见 forward_api，这里只管落库 ----------
+
+def forward_mark(no: str, user_name: str, restart: bool) -> dict:
+    """记一次管理员转发，返回更新后的 gens 行。
+
+    restart=True：以本次为窗口起点（第一次转发，或上一窗口已过期）；
+    restart=False：窗口内再转发，起点不变。最近转发时间/人与累计次数每次都更新。
+    """
+    now = _now()
+    with _lock, _conn() as c:
+        c.execute(
+            "UPDATE gens SET forwarded_at=COALESCE(?, forwarded_at), forward_last_at=?, "
+            "forward_last_by=?, forward_count=COALESCE(forward_count,0)+1 WHERE no=?",
+            (now if restart else None, now, user_name, no))
+        return dict(c.execute("SELECT * FROM gens WHERE no=?", (no,)).fetchone())
+
+
+def forward_window_clear(no: str) -> None:
+    """关窗（撤销签署用）：清窗口起点，合同回到「未转发」状态，需重新转发才对客户可见。
+    转发次数与最近转发人保留作留痕。"""
+    with _lock, _conn() as c:
+        c.execute("UPDATE gens SET forwarded_at='' WHERE no=? AND COALESCE(forwarded_at,'')<>''", (no,))
+
+
+def pending_open_mark(no: str, uid: int) -> None:
+    """登录用户在窗口内读了一份未签合同：记一笔（首次时间保留，最近时间刷新）。"""
+    now = _now()
+    with _lock, _conn() as c:
+        c.execute(
+            "INSERT INTO pending_opens(gen_no,user_id,first_opened_at,last_opened_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(gen_no,user_id) DO UPDATE SET last_opened_at=excluded.last_opened_at",
+            (no, uid, now, now))
+
+
+def pending_opens_of(uid: int) -> list:
+    """该用户在窗口内读过的未签合同（候选行；窗口是否仍开着由 forward_api 结合有效期判定）。"""
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT g.no,g.type,g.client,g.mode,g.currency,g.filename,g.created_at,"
+            "g.forwarded_at,p.last_opened_at AS _opened_at "
+            "FROM pending_opens p JOIN gens g ON g.no=p.gen_no "
+            "WHERE p.user_id=? AND g.status='ok' AND COALESCE(g.is_sample,0)=0 "
+            "AND COALESCE(g.signed_path,'')='' AND g.admin_sync_status='synced' "
+            "ORDER BY p.last_opened_at DESC, g.id DESC",
+            (uid,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def pending_opens_clear(no: str) -> None:
+    """合同签署或撤销后，清掉它的全部打开记录。"""
+    with _lock, _conn() as c:
+        c.execute("DELETE FROM pending_opens WHERE gen_no=?", (no,))
+
+
+def setting_get(key: str, default: str = "") -> str:
+    with _conn() as c:
+        row = c.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+        return (row["value"] if row else "") or default
+
+
+def setting_set(key: str, value) -> None:
+    with _lock, _conn() as c:
+        c.execute(
+            "INSERT INTO app_settings(key,value,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+            (key, str(value), _now()))
 
 
 def create_sample_gen(no: str, uid: int, client: str, filename: str):

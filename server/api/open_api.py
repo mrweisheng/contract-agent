@@ -1,11 +1,14 @@
 # -*- coding: utf-8 -*-
-"""对外查询接口（只读 + 签名回传）：小程序等外部系统查已生成合同。
+"""对外查询接口（只读）：第三方系统按合同编号查已生成合同。
 
 鉴权：环境变量 OPEN_API_KEY 未配置时，整个 /api/open 前缀返回 403 未启用；
-配置后请求须带 X-API-Key 头（或 ?key= 查询参数，便于小程序简单接入）。
-所有接口只读（除签名回传），不暴露服务器内部路径。
-签名回传：客户在小程序手写签名（透明 PNG）→ 合成进合同 docx 的乙方签署块 →
-存为「已签版」副本，原 docx 不动；gens 表落 signed_path/signed_at。
+配置后请求须带 X-API-Key 头（或 ?key= 查询参数）。
+所有接口只读，不暴露服务器内部路径。
+
+2026-12-04 起收缩：全量列表与签名回传两个接口下线——钥匙是全局共享的，能列全量
+就等于能拖库，签名回传又不认用户。小程序不再使用本模块的任何接口，改走
+/api/users/me/*（Bearer，按登录用户隔离；未签合同受转发有效期约束，见 forward_api）。
+客户签名的合成逻辑 _contract_signature 保留，只供 my_api.my_sign 调用。
 """
 import base64
 import io
@@ -233,66 +236,6 @@ def _decode_sig(image: str) -> bytes:
     return raw
 
 
-@router.get("/contracts")
-def list_contracts(client: str | None = None, type: str | None = None, limit: int = 50):
-    # 只列「已同步给管理员」且可见范围内的 ok 单（2026-11-28 起未同步＝线下合同，不进小程序），
-    # SQL 层过滤，按生成时间倒序
-    total, rows = store.contracts_query(
-        date_from=VISIBLE_FROM,
-        client=(client or "").strip(),
-        type_key=(type or "").strip(),
-        limit=max(1, min(limit, 200)),
-        only_synced=True,
-    )
-    # 列表卡的金额 / 业务关键标识 / 资料状态（2026-12-04）：与 /api/users/me/contracts 同款字段，
-    # 管理台卡片与客户列表卡视觉对齐用。全部批量取值，无 N+1。
-    # 纯增量字段：不删不改既有键，对外调用方不受影响。
-    from . import materials_api
-    nos = [r["no"] for r in rows]
-    doc_stats = materials_api.doc_status_bulk(nos)
-    doc_rejected = materials_api.doc_rejected_bulk(nos)
-    return {"total": total, "items": [{
-        "no": r["no"], "type": r["type"], "client": r["client"], "mode": r["mode"],
-        "currency": r["currency"], "filename": r["filename"], "created_at": r["created_at"],
-        "review_status": r.get("review_status") or "",
-        "admin_sync_status": r.get("admin_sync_status") or "unsynced",
-        "admin_synced_at": r.get("admin_synced_at") or "",
-        "signed": bool(r.get("signed_path")), "signed_at": r.get("signed_at") or "",
-        # 合同总额（form.json 存档取值，与工作台/我的合同同源）
-        "amount": store.contract_amount(r),
-        # 业务关键标识（车牌/车型/口岸/主申请人）：管理台卡片 chips 认单用
-        "key_facts": _list_key_facts(r["type"], store.contract_brief(r)),
-        # 办理资料状态与被退回项数：管理台卡片「N 項需補正」用
-        "doc_status": doc_stats.get(r["no"], "none"),
-        "doc_rejected": doc_rejected.get(r["no"], 0),
-    } for r in rows]}
-
-
-def _list_key_facts(type_key: str, brief: dict) -> list:
-    """业务关键标识：与 routes._contract_key_facts 同口径。
-
-    本模块顶层不能 import routes（routes 依赖本模块的 _gen，会循环），故在此复刻一份；
-    口径改动时两处需同步。
-    """
-    facts = []
-    if type_key == "new_port":
-        if brief.get("port"):
-            facts.append(brief["port"])
-        if brief.get("plate"):
-            facts.append(brief["plate"])
-    elif type_key in ("car", "car_buy"):
-        if brief.get("plate"):
-            facts.append(brief["plate"])
-        if brief.get("model"):
-            facts.append(brief["model"])
-    elif type_key in ("transfer_gx", "transfer_ns"):
-        if brief.get("plate"):
-            facts.append(brief["plate"])
-    elif type_key == "immigration" and brief.get("lead"):
-        facts.append("主申請人 " + brief["lead"])
-    return facts
-
-
 def _contract_detail(no: str, allow_sample: bool = False):
     rec = _gen(no, allow_sample=allow_sample)
     form_doc = _read_form(rec)
@@ -403,8 +346,3 @@ def _contract_signature(no: str, body: dict, allow_sample: bool = False):
         fh.write(sig)
     store.set_signed(no, signed_name)
     return {"ok": True, "no": no, "signed_filename": signed_name}
-
-
-@router.post("/contracts/{no}/signature")
-def contract_signature(no: str, body: dict):
-    return _contract_signature(no, body)

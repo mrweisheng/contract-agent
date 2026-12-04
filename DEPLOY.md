@@ -128,8 +128,8 @@ LLM_MODEL=MiniMax-M3
 HOST=127.0.0.1
 PORT=8300
 
-# 对外合同查询接口（小程序）：配置后启用 /api/open/*（不配置=对外关闭，返回 403）
-# 仅在对接小程序等外部系统时需要；Key 用随机长串，与小程序侧约定一致
+# 对外合同查询接口（仅第三方系统按合同编号只读查询）：配置后启用 /api/open/*（不配置=对外关闭，返回 403）
+# 2026-12-04 起小程序不再使用这套接口；Key 只放服务端，绝不写进任何前端
 OPEN_API_KEY=<随机长串，不启用对外查询可删掉此行>
 EOF
 chmod 600 /opt/contract-agent/.env
@@ -400,5 +400,5 @@ htpasswd -c /etc/nginx/.htpasswd huaxing        # 输入两遍密码，即全员
 - [ ] 生成历史抽屉里能看到刚才那单，可重新下载
 - [ ] `ls /backup/` 有当日备份包，cron 已生效
 - [ ] Basic Auth 或 IP 白名单已配置（第十章，必做）
-- [ ] （如启用小程序对外查询）`.env` 已配 `OPEN_API_KEY`：`curl -s -H "X-API-Key: <key>" https://contract.eazycar.top/api/open/contracts` 返回 JSON；未配置时该地址返回 403（对外关闭，属正常）
+- [ ] （如启用第三方对外查询）`.env` 已配 `OPEN_API_KEY`：`curl -s -H "X-API-Key: <key>" https://contract.eazycar.top/api/open/contracts/<合同编号>` 返回 JSON；未配置时返回 403（对外关闭，属正常）。**2026-12-04 这次升级后必须换新钥匙**：旧的曾内置在小程序包里，视同公开
 - [ ] `server/data/seals/` 下已有 `sign.png` + `seal.png`（缺失则新合同不带章）

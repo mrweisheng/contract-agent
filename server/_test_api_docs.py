@@ -43,7 +43,7 @@ for rel in DOC_FILES:
 merged = "\n".join(docs.values())
 
 routes, seen = [], set()
-for mod in (main.router, main.open_router, main.users_router, main.my_router):
+for mod in (main.router, main.open_router, main.users_router, main.my_router, main.forward_router):
     for r in mod.routes:
         p = getattr(r, "path", "") or ""
         ms = tuple(sorted(getattr(r, "methods", []) or []))

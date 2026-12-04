@@ -238,7 +238,7 @@ const app = createApp({
       selected.type = it.key; selected.port = it.port;
       result.value = null; extractNotes.value = []; warnNotes.value = [];
       nlText.value = "";  // 不残留上一类型的业务描述，避免误点 AI 提取按新类型抽旧文本
-      if (it.key === "contracts") { ctFetch(); return; }   // 合同管理：独立列表页，不碰表单/预览/付款
+      if (it.key === "contracts") { ctFetch(); fwLoad(); return; }   // 合同管理：独立列表页，不碰表单/预览/付款
       if (it.key === "users") { umFetch(); return; }        // 用户管理：同上，只读列表
       if (it.key === "invoice") { invSwitchIn(); return; }  // 电子收据：独立视图，不读 cfg、不触发合同预览
       initForm(); initPayment();
@@ -1854,9 +1854,9 @@ const app = createApp({
     }
     function ctCloseSig() { ctSig.value = null; }
 
-    /* 重置签署（重测签署流程用）：清「已签」状态 + 解绑微信用户，
-       同一张合同可再次分享/签署。旧已签 docx 与签名图由后端移到
-       OUT_DIR/_signed_reset/<no>/ 留档，前端只做二次确认。 */
+    /* 撤销签署（签错了 / 要重签）：后端一次做四件事——清空办理资料（照片直接删、不备份）、
+       关掉转发窗口、已签 docx 与签名图移到 OUT_DIR/_signed_reset/<no>/ 留档、清签署状态并解绑。
+       撤销后合同回到待签署，必须在小程序重新转发客户才看得到。前端只做二次确认。 */
     const ctResetTarget = ref(null);
     const ctResetting = ref(false);
     function ctAskReset(h) {
@@ -1879,40 +1879,53 @@ const app = createApp({
         const no = h.no;
         ctSig.value = null;
         ctResetTarget.value = null;
-        toast("已重置签署 · " + no + " 可重新分享签署");
+        toast("已撤销签署 · " + no + " 恢复待签署，需重新转发");
         await ctFetch();
       } catch (e) {
-        toast("重置签署失败：" + (e.message || e), "error");
+        toast("撤销签署失败：" + (e.message || e), "error");
       } finally {
         ctResetting.value = false;
       }
     }
-    /* ---------- 清理測試痕跡（2026-12-03，在線合同重測用）：撤銷簽署+清辦理資料 ---------- */
-    const ctCleanTarget = ref(null);
-    const ctCleaning = ref(false);
-    function ctAskClean(h) {
-      if (!h || !ctIsSynced(h)) return;
-      ctCleanTarget.value = h;
-    }
-    function ctCancelClean() { if (!ctCleaning.value) ctCleanTarget.value = null; }
-    async function ctConfirmClean() {
-      const h = ctCleanTarget.value;
-      if (!h || ctCleaning.value) return;
-      ctCleaning.value = true;
+    /* ---------- 转发有效期（2026-12-04）：管理员转发合同后，客户在小程序可读可签的时长 ----------
+       在线合同只有管理员在小程序转发过才对客户可见；从第一次转发起算，过期需重新转发。
+       值存服务端（所有管理员共用），改完即存；已开的窗口按新时长实时计算。 */
+    const fwTtl = ref(2);
+    const fwSaved = ref(2);
+    const fwLoaded = ref(false);
+    const fwSaving = ref(false);
+    async function fwLoad() {
       try {
-        const r = await fetch("/api/contracts/" + encodeURIComponent(h.no) + "/reset-test-traces",
-                              { method: "POST" });
+        const r = await fetch("/api/settings");
         const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
-        const no = h.no;
-        ctSig.value = null;
-        ctCleanTarget.value = null;
-        toast("已清理測試痕跡 · " + no + " 恢復待簽署");
-        await ctFetch();
+        if (r.ok) { fwTtl.value = fwSaved.value = d.forward_ttl_hours; fwLoaded.value = true; }
+      } catch { /* 读不到就不开放编辑，不影响合同管理本身 */ }
+    }
+    async function fwSave() {
+      if (!fwLoaded.value || fwSaving.value) return;
+      const v = Number(fwTtl.value);
+      if (!Number.isFinite(v) || v <= 0) {
+        toast("转发有效期须为大于 0 的数字（小时）", "error");
+        fwTtl.value = fwSaved.value;
+        return;
+      }
+      if (v === fwSaved.value) return;
+      fwSaving.value = true;
+      try {
+        const r = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify({ forward_ttl_hours: v }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          const detail = Array.isArray(d.detail) ? d.detail.map(x => x.msg).join("；") : d.detail;
+          throw new Error(detail || ("HTTP " + r.status));
+        }
+        fwTtl.value = fwSaved.value = d.forward_ttl_hours;
+        toast("转发有效期已设为 " + d.forward_ttl_hours + " 小时");
       } catch (e) {
-        toast("清理失敗：" + (e.message || e), "error");
+        fwTtl.value = fwSaved.value;
+        toast("保存失败：" + (e.message || e), "error");
       } finally {
-        ctCleaning.value = false;
+        fwSaving.value = false;
       }
     }
     // 本地自然日加减（不走 UTC，避免东八区凌晨算成前一天）
@@ -2760,7 +2773,7 @@ const app = createApp({
       ctItems, ctCounts, ctSetView, ctSetStatus, ctSigUrl, ctShortTime, ctPhone,
       ctNickFallback, ctCopyPhone, ctSig, ctOpenSig, ctCloseSig, CT_TABS,
       ctResetTarget, ctResetting, ctAskReset, ctAskResetByNo, ctCancelReset, ctConfirmReset,
-      ctCleanTarget, ctCleaning, ctAskClean, ctCancelClean, ctConfirmClean,
+      fwTtl, fwLoaded, fwSaving, fwLoad, fwSave,
       ctIsSynced, ctSetChannel, ctChCounts, ctSpine, ctDoc, ctAskSync, gbAskSync, ctCancelSync,
       ctLife, ctBadge, ctAmtLab, ctToggleMore, ctCloseMore,
       bizBand, bizIc,
@@ -2854,6 +2867,10 @@ const app = createApp({
                   :class="{ on: ct.status === t.key }" @click="ctSetStatus(t.key)">
             {{ t.label }}<i>{{ ctCounts[t.key] }}</i>
           </button>
+          <label class="ct-ttl" title="管理员转发合同后，客户在小程序可读可签的时长；从第一次转发起算，过期需重新转发">转发有效期
+            <input type="number" min="0.01" step="0.5" v-model.number="fwTtl" :disabled="!fwLoaded || fwSaving"
+                   @change="fwSave" @keyup.enter="$event.target.blur()"> 小时
+          </label>
         </div>
         <span class="ct-sort" v-else>线下合同 · 打印后现场签署，系统不记录纸面签署状态</span>
       </div>
@@ -2947,10 +2964,8 @@ const app = createApp({
             <!-- 低频操作：卡片内联展开（不用 absolute，避免被 .ct-card overflow:hidden 裁掉） -->
             <div class="c-more" v-if="ct.moreNo === h.no">
               <a v-if="h.signed" @click="ctOpenSig(h); ctCloseMore()">查看签名大图</a>
-              <a v-if="h.signed" @click="ctAskReset(h); ctCloseMore()"
-                 title="清除已签状态并解绑微信用户，可重新分享签署">重置签署</a>
-              <a v-if="ctIsSynced(h)" class="warn" @click="ctAskClean(h); ctCloseMore()"
-                 title="撤销签署并清空办理资料，恢复待签署（重测用）">清理测试痕迹</a>
+              <a v-if="h.signed" class="warn" @click="ctAskReset(h); ctCloseMore()"
+                 title="签错或需重签：清空办理资料、关掉转发窗口，合同回到待签署">撤销签署</a>
             </div>
           </article>
         </div>
@@ -2999,9 +3014,7 @@ const app = createApp({
                 <button class="btn sm" @click="ctWord(h)">Word</button>
                 <button class="btn sm ghost" :disabled="pdfBusy" @click="ctPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button>
                 <button v-if="h.signed" class="btn sm ghost ct-row-reset" @click="ctAskReset(h)"
-                        title="重置签署：清除已签状态并解绑微信用户，可重新分享签署">重置签署</button>
-                <button v-if="ctIsSynced(h)" class="btn sm ghost ct-row-clean" @click="ctAskClean(h)"
-                        title="清理测试痕迹：撤销签署并清空办理资料，恢复待签署（重测用）">清理测试</button>
+                        title="撤销签署：清空办理资料并关掉转发窗口，合同回到待签署">撤销签署</button>
               </td>
             </tr>
           </tbody>
@@ -4027,15 +4040,15 @@ const app = createApp({
           <div class="cell"><div class="k">手机号</div><div class="v mono">{{ ctSig.phone }}</div></div>
         </div>
         <div class="modal-foot ct-sigfoot">
-          <span class="ct-sighint">签名图用于核对签署真实性；重置后旧签名图会自动留档备份。</span>
-          <button class="btn ghost sm ct-danger" @click="ctAskResetByNo(ctSig.no); ctCloseSig()">重置签署</button>
+          <span class="ct-sighint">签名图用于核对签署真实性；撤销后旧签名图会自动留档备份。</span>
+          <button class="btn ghost sm ct-danger" @click="ctAskResetByNo(ctSig.no); ctCloseSig()">撤销签署</button>
           <button class="btn ghost sm" @click="saveAs(ctSigUrl(ctSig.no, ctSig.v), ctSig.no + '-签名.png')">下载签名图</button>
           <button class="btn primary sm" @click="ctCloseSig()">关闭</button>
         </div>
       </div>
     </div>
 
-    <!-- ================= 重置签署二次确认（管理端重测签署流程） ================= -->
+    <!-- ================= 撤销签署二次确认（签错 / 重签） ================= -->
     <!-- 同步给管理员确认（生成成功区 / 线下合同卡片共用，2026-11-28） -->
     <div class="modal-mask" v-if="ctSyncTarget" @click.self="ctCancelSync()">
       <div class="modal-card ct-resetcard">
@@ -4159,45 +4172,22 @@ const app = createApp({
 
     <div class="modal-mask" v-if="ctResetTarget" @click.self="ctCancelReset()">
       <div class="modal-card ct-resetcard">
-        <div class="modal-head"><h3>重置签署？</h3></div>
+        <div class="modal-head"><h3>撤销签署？</h3></div>
         <div class="modal-body">
           <div class="note">
             合同 <b>{{ ctResetTarget.no }}</b> · {{ ctResetTarget.client || '—' }}
           </div>
           <ul class="ct-reset-list">
-            <li>清除「已签」标记、签署时间与签名图</li>
-            <li>解绑签署人微信账号，客户「我的合同」里不再显示</li>
-            <li>客户可重新通过分享卡片签署</li>
+            <li>清除「已签」标记与签署时间，解绑签署人微信账号</li>
+            <li>这份合同的全部办理资料清空，照片直接删除、不可恢复</li>
+            <li>合同回到待签署，需在小程序重新转发给客户（有效期重新计算）</li>
             <li>已签 Word 与签名图自动留档备份，原合同与编号不变</li>
           </ul>
         </div>
         <div class="modal-foot">
           <button class="btn ghost" @click="ctCancelReset()" :disabled="ctResetting">取消</button>
           <button class="btn accent" @click="ctConfirmReset()" :disabled="ctResetting">
-            <span v-if="ctResetting" class="spin light"></span>{{ ctResetting ? '重置中…' : '确认重置' }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <div class="modal-mask" v-if="ctCleanTarget" @click.self="ctCancelClean()">
-      <div class="modal-card ct-resetcard">
-        <div class="modal-head"><h3>清理测试痕迹？</h3></div>
-        <div class="modal-body">
-          <div class="note">
-            在线合同 <b>{{ ctCleanTarget.no }}</b> · {{ ctCleanTarget.client || '—' }}
-          </div>
-          <ul class="ct-reset-list">
-            <li>撤销签署：清「已签」标记、解绑微信账号（已签 Word 与签名图留档备份）</li>
-            <li>清空办理资料：全部清单条目、已上传照片、提交时间一并删除</li>
-            <li>合同正文与编号不动，恢复到刚生成待签署状态，可重新走完整流程</li>
-            <li>仅供测试使用：请勿对已交付的真实合同操作</li>
-          </ul>
-        </div>
-        <div class="modal-foot">
-          <button class="btn ghost" @click="ctCancelClean()" :disabled="ctCleaning">取消</button>
-          <button class="btn accent" @click="ctConfirmClean()" :disabled="ctCleaning">
-            <span v-if="ctCleaning" class="spin light"></span>{{ ctCleaning ? '清理中…' : '确认清理' }}
+            <span v-if="ctResetting" class="spin light"></span>{{ ctResetting ? '撤销中…' : '确认撤销' }}
           </button>
         </div>
       </div>

@@ -25,7 +25,7 @@ from engine import seal as _seal_mod
 _seal_mod.seals_dir = lambda: os.path.join(TMP, "seals")
 
 from engine.builder import build_contract
-from api import open_api, my_api, routes, sample_api
+from api import open_api, my_api, routes, sample_api, forward_api
 
 FAIL = []
 def check(cond, msg):
@@ -55,6 +55,7 @@ def mkuser(openid, phone, nickname):
 A = mkuser("o-A", "13800138000", "陈大文")
 B = mkuser("o-B", "13700137000", "李小明")
 C = mkuser("o-C", "", "")                      # 未授权手机号
+ADM = store.user_update(mkuser("o-adm", "13900139000", "管理员甲")["id"], role="admin")
 
 def back(code):
     return {"image": code}
@@ -66,7 +67,7 @@ ImageDraw.Draw(_img).line([(30, 180), (200, 60), (380, 180), (560, 90)], fill=(0
 _buf = io.BytesIO(); _img.save(_buf, "PNG")
 SIG = "data:image/png;base64," + base64.b64encode(_buf.getvalue()).decode()
 
-# 1) 签署前：本人列表只有示例合同；正式单仍不可见；未授权手机号禁签
+# 1) 签署前：本人列表只有示例合同；正式单未转发 → 读不到（410 提示重新转发）、也签不了
 lst_a0 = my_api.my_contracts(A)
 check(lst_a0["total"] == 1 and lst_a0["items"][0]["no"] == sample_api.sample_no(A["id"]),
       "签署前本人列表＝示例合同（1 份）")
@@ -75,13 +76,27 @@ check(lst_a0["items"][0]["client"] == "测试用户" and lst_a0["items"][0]["typ
 check(lst_a0["items"][0]["signed"] is False and lst_a0["items"][0]["signed_at"] == "",
       "未签示例返回 signed=false")
 try:
-    my_api.my_contract_detail(NO, A); check(False, "签署前详情应 404")
+    my_api.my_contract_detail(NO, A); check(False, "未转发时详情应 410")
 except Exception as ex:
-    check(getattr(ex, "status_code", None) == 404, "签署前详情 → 404")
+    check(getattr(ex, "status_code", None) == 410, "未转发时详情 → 410（提示联系业务员转发）")
+try:
+    my_api.my_sign(NO, back(SIG), A); check(False, "未转发时应不可签")
+except Exception as ex:
+    check(getattr(ex, "status_code", None) == 410, "未转发时签署 → 410")
 try:
     my_api.my_sign(NO, back(SIG), C); check(False, "未授权手机号应 403")
 except Exception as ex:
     check(getattr(ex, "status_code", None) == 403, "未授权手机号签署 → 403")
+
+# 1b) 管理员转发 → 窗口开着：本人可读，读过进「待簽署」
+r_fwd = forward_api.forward_contract(NO, ADM)
+check(r_fwd["ok"] is True and r_fwd["window_open"] is True and r_fwd["forward_count"] == 1,
+      "管理员转发：开窗、记一次")
+check(my_api.my_contract_detail(NO, A)["no"] == NO, "转发有效期内本人可读详情")
+lst_a1 = my_api.my_contracts(A)
+check(lst_a1["total"] == 2 and any(i["no"] == NO and i["pending"] is True and i["signed"] is False
+                                   for i in lst_a1["items"]),
+      "读过的未签合同进本人列表（pending=true）")
 
 # 2) A 签署 → 已签 + 自动绑定（无二次确认）
 r = my_api.my_sign(NO, back(SIG), A)
@@ -129,6 +144,7 @@ NO2, FN2 = "20261123002", "20261123陈大文卖车-2.docx"
 build_contract("car", dict(form), payment, NO2, os.path.join(TMP, FN2))
 store.confirm_no(NO2, "car", "陈大文", "default", "HKD", FN2, "ok")
 store.sync_to_admin(NO2)   # 2026-11-28：模拟存量可见单
+forward_api.forward_contract(NO2, ADM)   # 2026-12-04：正式单须先由管理员转发才能签
 my_api.my_sign(NO2, back(SIG), A)
 check(my_api.my_contracts(A)["total"] == 3 and my_api.my_contracts(B)["total"] == 1,
       "同一用户可绑多份合同（A=正式2+示例1，B=仅示例1）")

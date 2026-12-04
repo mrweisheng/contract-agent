@@ -113,9 +113,8 @@ d = open_api._contract_detail("20261128001")
 check(d.get("doc_status") == "none" and d.get("admin_sync_status") == "synced",
       "详情附带 doc_status 与 admin_sync_status")
 
-open_list = open_api.list_contracts()
-check(all(i["admin_sync_status"] == "synced" for i in open_list["items"]),
-      "对外列表只含已同步合同")
+# 2026-12-04：对外全量列表下线，「只含在线合同」改由小程序管理台的登录态列表保证
+check(not hasattr(open_api, "list_contracts"), "对外全量列表接口已下线")
 check(all("doc_status" in it and "admin_sync_status" in it for it in routes.list_contracts()["items"]),
       "工作台列表附带 doc_status / admin_sync_status")
 
