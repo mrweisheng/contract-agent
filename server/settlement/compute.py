@@ -404,6 +404,25 @@ def build_spec(data: dict) -> tuple:
         )
     face_mode = False
 
+    # 下次需付按币种的金额（主币原数；给了另一币等值也记上）。它只是不进今日需付，
+    # 钱本身仍是未收的一部分——尾款对账时与本次未收一并计算，否则填了下次需付的
+    # 正常单会被误报「对账不一致」（2026-12-05 用户要求清理不合逻辑的提示）。只影响提示，不碰任何金额。
+    np_face: dict = {}
+    np_src = data.get("next_pay") if isinstance(data.get("next_pay"), dict) else {}
+    try:
+        np_src_amount = abs(float(np_src.get("amount", 0) or 0))
+    except (TypeError, ValueError):
+        np_src_amount = 0.0
+    if np_src_amount > 0.005:
+        np_src_cur = np_src.get("currency") if np_src.get("currency") in ("CNY", "HKD") else "CNY"
+        np_face[np_src_cur] = np_src_amount
+        try:
+            np_src_equiv = float(np_src.get("hkd_equiv" if np_src_cur == "CNY" else "cny_equiv"))
+        except (TypeError, ValueError):
+            np_src_equiv = 0.0
+        if np_src_equiv:
+            np_face["HKD" if np_src_cur == "CNY" else "CNY"] = np_src_equiv
+
     for currency in CUR_ORDER:
         # 赠送/已付项只上纸面、不进合计
         extra_balance = (_sum(data.get("extra_fees", []), currency, skip_nonpayable=True)
@@ -424,10 +443,12 @@ def build_spec(data: dict) -> tuple:
         if has_unpaid:
             total = _sum(data.get("contract_total", []), currency)
             paid = _sum(data.get("contract_paid", []), currency)
-            if total and paid and abs(total - paid - unpaid_face[currency]) > 0.01:
+            np_face_cur = np_face.get(currency, 0.0)
+            if total and paid and abs(total - paid - unpaid_face[currency] - np_face_cur) > 0.01:
+                np_txt = f"（另下次需付 {np_face_cur:,.2f}）" if np_face_cur else ""
                 warnings.append(
                     f"{CUR_NAME[currency]}尾款对账不一致：合同总价减已收 = "
-                    f"{total - paid:,.2f}，但合同内未收合计 = {unpaid_face[currency]:,.2f}。"
+                    f"{total - paid:,.2f}，但合同内未收合计 = {unpaid_face[currency]:,.2f}{np_txt}。"
                 )
 
     currencies = [c for c in CUR_ORDER if rows_by_cur.get(c)]
@@ -453,6 +474,15 @@ def build_spec(data: dict) -> tuple:
             cv = due["HKD"] * hkd_to_cny * (factor if due["HKD"] > 0 else 1.0)
             today_pay["cny"] = f"¥ {floor_amount(cv):,.2f}"
             hkd_ref = True
+        # 全人民币单并列港币参考口径（2026-12-05 用户要求补齐，与全港币单对称）。
+        # 算法就是混合单港币口径那一条、原样搬用，不另立公式：本次要收的款项行里
+        # 带了港币数的照用（表单 HK$ 框的数），没带的和合同外人民币费用按当日汇率 ×1.01；
+        # 往外掏的（净额为负）按实际汇率足额折。人民币仍是主币种、排左槽。
+        if c == "CNY" and cny_to_hkd:
+            extra_cny = due["CNY"] - unpaid_native["CNY"]
+            cny_fold = factor if extra_cny > 0 else 1.0
+            hv = unpaid_equiv["HKD"] + extra_cny * cny_to_hkd * cny_fold
+            today_pay["hkd"] = f"$ {floor_amount(hv):,.2f}"
     else:
         if not cny_to_hkd:
             warnings.append(
@@ -514,6 +544,10 @@ def build_spec(data: dict) -> tuple:
         # 「合同内等值 vs 整单按当日重折」差异不进 warnings（用户 2026-10-12 确认删除）：
         # 该差异是"等值为准、不重折"铁律的必然结果，对错误零检出能力；
         # 分解式仍在 selfcheck.expr，供图下方小字核对。
+
+    # 黄条是否并列了另一币种的参考数（金额全为 0 时服务端不画黄条，不算）
+    bar_has_ref = len(today_pay) > 1 and any(
+        not re.fullmatch(r"[¥$]\s*0\.00", v) for v in today_pay.values())
 
     # 备注（淇淇 2026-10-14 定稿，取代 2026-10-09「只列本次应收＋缺等值现折」旧规）：
     # 合同内款项（总价→已收→未收）全数列出，金额币种照用户输入原样——
@@ -577,8 +611,9 @@ def build_spec(data: dict) -> tuple:
             else:
                 tail = _rate_tail()
             note = "".join(bits) + tail
-        elif len(due_currencies) > 1 and cny_to_hkd:
-            # 内部仍按 ×1.01 计算，但单据备注不得出现该字样（淇淇 2026-10-02 指定）
+        elif (len(due_currencies) > 1 or bar_has_ref) and cny_to_hkd:
+            # 内部仍按 ×1.01 计算，但单据备注不得出现该字样（淇淇 2026-10-02 指定）。
+            # 黄条印了换算出来的另一种货币，就得印出所用汇率，看单的人才知道那个数怎么来的
             note = _rate_tail()
         else:
             note = None
@@ -590,12 +625,22 @@ def build_spec(data: dict) -> tuple:
     if amount_note is None:
         gift_clause = "贈送項目由本公司承擔，僅列示價值、不計入應收；" if has_gift else ""
         paid_clause = "已付項目為客戶已付款項，僅列示價值、不重複收取；" if has_paid else ""
+        # 「哪一边是参考数」：混合单与全人民币单都是港币那一边，全港币单则是人民币那一边
+        # （2026-12-05 理顺：全港币单原先也写「港幣等值僅作匯算參考」，可港币正是本单的记账币种）
+        own_cur = currencies[0] if len(currencies) == 1 else "CNY"
+        ref_name = CUR_NAME["HKD" if own_cur == "CNY" else "CNY"]
         if bits:
             amount_note = (f"{gift_clause}{paid_clause}負數表示已付款或扣減。人民幣與港幣分開核算，"
-                           "港幣等值僅作匯算參考，明細行只列示一次。")
+                           f"{ref_name}等值僅作匯算參考，明細行只列示一次。")
         elif len(currencies) == 1:
-            amount_note = (f"{gift_clause}{paid_clause}本單全部款項均為{CUR_NAME[currencies[0]]}，"
-                           "無需進行跨幣種換算。")
+            if bar_has_ref:
+                # 黄条并列了另一币种的参考数：写明那个数只是参考；
+                # 「無需進行跨幣種換算」与纸面自相矛盾，不能出现
+                amount_note = (f"{gift_clause}{paid_clause}本單全部款項均為{CUR_NAME[currencies[0]]}，"
+                               f"{ref_name}等值僅作匯算參考。")
+            else:
+                amount_note = (f"{gift_clause}{paid_clause}本單全部款項均為{CUR_NAME[currencies[0]]}，"
+                               "無需進行跨幣種換算。")
         else:
             amount_note = (f"{gift_clause}{paid_clause}負數表示已付款或扣減。"
                            "人民幣與港幣分開核算，港幣總額已按上述匯率折算。")
@@ -642,7 +687,7 @@ def build_spec(data: dict) -> tuple:
     # 下次需付（2026-11-17）：收定金/第二期时顺带写明下一期金额。纯展示——
     # 不进今日需付、不进任何合计与备注句；手填多少写多少，缺等值边不代折
     # （前端联动已按抬头汇率补齐另一边，到引擎即所见即所得）。
-    # 结构与 today_pay 同形 {cny, hkd}，纸面画成黄条下的浅灰窄条、金额列对齐。
+    # 2026-12-05 起上纸为表格里的正式一行（见下方 np_row），不再是黄条下的独立窄条。
     np = data.get("next_pay") if isinstance(data.get("next_pay"), dict) else {}
     np_spec = None
     try:
@@ -663,6 +708,20 @@ def build_spec(data: dict) -> tuple:
                 v = None
             if v:
                 np_spec[cur.lower()] = f"{'¥' if cur == 'CNY' else '$'} {v:,.2f}"
+    if np_spec:
+        # 下次需付上纸＝表格里的正式一行（2026-12-05 用户定稿，取代黄条下的灰色窄条）：
+        # 接着前面的序号排，两种货币都显示。纯展示行——和窄条一样不进今日需付、
+        # 合计、备注与尾款对账，加在所有核算完成之后，对数字零影响。
+        # 落在主币种那条带的末尾；整单没有该币种的行时才另起一条带。
+        np_row = {"item": np_spec["label"], "amount": np_amount, "status": "next", "block": "next",
+                  "display": np_spec["cny"] if np_cur == "CNY" else np_spec["hkd"], "next_pay": True}
+        if np_spec["cny"] and np_spec["hkd"]:
+            np_row["equiv"] = np_spec["hkd"] if np_cur == "CNY" else np_spec["cny"]
+        np_band = next((s for s in sections if s["currency"] == np_cur), None)
+        if np_band is None:
+            sections.append({"currency": np_cur, "label": CUR_LABEL[np_cur], "rows": [np_row]})
+        else:
+            np_band["rows"].append(np_row)
 
     filename = data.get("filename")
     if not filename:
@@ -685,10 +744,10 @@ def build_spec(data: dict) -> tuple:
         "sections": sections,
         "note": note,
         "today_pay": today_pay,
-        "next_pay": np_spec,
         "amount_note": amount_note,
         "note_hidden": is_renew_biz and currencies == ["HKD"] and not has_gift and not has_paid,
-        "today_hkd_first": is_renew_biz or hkd_ref,
+        # 港币排左槽的只有两种：续期收费里出现港币行的单、全港币单。全人民币单即使续期也是人民币在左
+        "today_hkd_first": (is_renew_biz and "HKD" in currencies) or hkd_ref,
     }
     if data.get("overrides"):
         spec["overrides"] = data["overrides"]

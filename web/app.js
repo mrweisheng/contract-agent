@@ -1217,8 +1217,9 @@ const app = createApp({
       tRows: [], rRows: [], uRows: [], fees: [], deds: [], paid: [],
       /* 下次需付（2026-11-17）：收定金/第二期时顺带写明下一期金额，手填、纯展示，
          不进今日需付与任何合计；联动同普通行（先填边=主币种）。
-         范围（2026-12-04）：两地牌 / 车辆 / 高才；续期收费没有「下次付款」这一说，不出现。 */
-      nextPay: { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null },
+         范围（2026-12-04）：两地牌 / 车辆 / 高才；续期收费没有「下次付款」这一说，不出现。
+         label＝款项名称（2026-12-05）：默认「下次需付款」，可手改成「收尾款」等，纸面表格行照写。 */
+      nextPay: { label: "下次需付款", cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null },
     });
     const stSrcOpen = ref(false);   // 业务资料默认收起，点卡头展开/收回（同台账 AI 快速导入）
     let stInit = false;   // 结算单表单是否已铺过默认模板（见 stEnter）；不能拿「合同行为空」代替——续期本就没有合同行
@@ -2360,7 +2361,7 @@ const app = createApp({
       st.settle_custom = "";
       st.deds = [];   // 减免区：解析到才显示，空则整区隐藏
       st.paid = [{ name: "", amount: null, currency: "HKD" }];
-      st.nextPay = { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
+      st.nextPay = { label: "下次需付款", cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
       if (st.biz === "续期") {
         // 续期收费：无合同内款项，费用=固定清单（默认全不勾）
         st.tRows = []; st.rRows = []; st.uRows = [];
@@ -2528,9 +2529,11 @@ const app = createApp({
       }
       data.extra_fees      = st.fees.map(fee).filter(Boolean);
       data.extra_paid      = [...st.deds.map(ded), ...st.paid.map(paid)].filter(Boolean);
-      // 下次需付：两地牌/车辆/高才（续期收费没有下次付款）；填了金额才随单走，纸面窄条展示，不进任何核算
+      // 下次需付：两地牌/车辆/高才（续期收费没有下次付款）；填了金额才随单走，纸面表格行展示，不进任何核算。
+      // 款项名称清空时回落默认，不许因为名称空就把这行丢掉
       if (st.biz !== "续期" && st.nextPay && (num(st.nextPay.cny) !== null || num(st.nextPay.hkd) !== null))
-        data.next_pay = pair("下次需付", st.nextPay.cny, st.nextPay.hkd, null, st.nextPay.base);
+        data.next_pay = pair(String(st.nextPay.label || "").trim() || "下次需付款",
+                             st.nextPay.cny, st.nextPay.hkd, null, st.nextPay.base);
       return data;
     }
 
@@ -2603,7 +2606,7 @@ const app = createApp({
       st.deds = (p.extra_paid || []).map(e => ({ name: e.item || "", amount: Number(e.amount) || null,
         currency: e.currency === "CNY" ? "CNY" : "HKD" }));
       st.paid = [];
-      st.nextPay = { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };   // 解析不识别这项，手填
+      st.nextPay = { label: "下次需付款", cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };   // 解析不识别这项，手填
       if (!st.fees.length) st.fees = [{ name: "", cny: null, hkd: null, gift: false, cnyAuto: false, hkdAuto: false, base: null }];
       if (!st.paid.length) st.paid = [{ name: "", amount: null, currency: "HKD" }];
     }
@@ -3288,10 +3291,11 @@ const app = createApp({
                 <span class="st-amt"><span class="pfx">¥</span><input type="number" v-model.number="r.cny" @input="stSync(r, 'cny')" placeholder="金额"></span>
                 <span class="st-amt"><span class="pfx">HK$</span><input type="number" v-model.number="r.hkd" @input="stSync(r, 'hkd')" placeholder="金额"></span>
               </template>
-              <!-- 下次需付：两地牌/车辆/高才（2026-12-04）；续期收费没有下次付款，且本卡对续期不显示 -->
+              <!-- 下次需付：两地牌/车辆/高才（2026-12-04）；续期收费没有下次付款，且本卡对续期不显示。
+                   行名＝款项名称，可改（2026-12-05）：纸面表格里照写，默认「下次需付款」 -->
               <template v-if="st.biz !== '续期'">
                 <div class="st-sec-head"><span class="tag gray">下次需付</span><span class="sec-hint">下一期要收的，不计入今日需付</span></div>
-                <span></span>
+                <span class="row-label next"><span class="sdot" style="background:var(--muted)"></span><input v-model.trim="st.nextPay.label" placeholder="下次需付款"></span>
                 <span class="st-amt"><span class="pfx">¥</span><input type="number" v-model.number="st.nextPay.cny" @input="stSync(st.nextPay, 'cny')" placeholder="金额"></span>
                 <span class="st-amt"><span class="pfx">HK$</span><input type="number" v-model.number="st.nextPay.hkd" @input="stSync(st.nextPay, 'hkd')" placeholder="金额"></span>
               </template>

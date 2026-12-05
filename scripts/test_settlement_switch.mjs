@@ -96,7 +96,8 @@ const BIZ = ["两地牌", "车辆", "高才", "续期"];
 const BIZ_NAME = { 两地牌: "两地牌", 车辆: "车辆", 高才: "高才移民", 续期: "续期收费" };
 /* 跟客户走的抬头：切业务必须原样保留 */
 const HEAD = { group: "华星客户群", customer: "陈大文", date: "2026年12月3日", port: "莲塘", vehicle: "WBA1234", renewType: "港车维护" };
-const BLANK = { cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
+/* 下次需付的默认态：金额清空、名称回默认「下次需付款」（名称可改，2026-12-05） */
+const BLANK = { label: "下次需付款", cny: null, hkd: null, cnyAuto: false, hkdAuto: false, base: null };
 const BLANK_PAID = [{ name: "", amount: null, currency: "HKD" }];
 const row = (label, cny, hkd) => ({ label, cny, hkd, cnyAuto: false, hkdAuto: true, base: "cny" });
 
@@ -109,12 +110,12 @@ function dirty(biz) {
     fees: [{ name: "哨兵杂费", cny: 12345, hkd: 13867, gift: true, cnyAuto: false, hkdAuto: true, base: "cny", on: true, mark: "gift" }],
     deds: [{ name: "哨兵减免", amount: 500, currency: "CNY" }],
     paid: [{ name: "哨兵实收", amount: 2000, currency: "HKD" }],
-    nextPay: { cny: 30000, hkd: 33600, cnyAuto: false, hkdAuto: true, base: "cny" } };
+    nextPay: { label: "哨兵下次", cny: 30000, hkd: 33600, cnyAuto: false, hkdAuto: true, base: "cny" } };
 }
 
 /* 金额区＝该业务默认态（显式写出期望，不拿被测函数自己算自己） */
 function expectBodyDefault(st, api, biz) {
-  eq(st.nextPay, BLANK, "下次需付清空");
+  eq(st.nextPay, BLANK, "下次需付清空（金额与名称都回默认）");
   eq(st.paid, BLANK_PAID, "实收清空");
   eq(st.deds, [], "减免清空");
   ok(st.settle_type === api.ST_DEFAULT_SETTLE[biz] && st.settle_custom === "", "结算类型回该业务默认");
@@ -328,18 +329,41 @@ try {
       ok(!np, "续期不带下次需付（即使状态里残留）", JSON.stringify(np));
     } else {
       ok(np && np.amount === 30000 && np.currency === "CNY", "填了金额就随单", JSON.stringify(np));
-      eq(np.item, "下次需付", "纸面标签");
+      eq(np.item, "哨兵下次", "款项名称照填的走（纸面表格行的项目名）");
       eq(np.hkd_equiv, 33600, "另一币种等值随单");
     }
   }
+  {   // 名称（2026-12-05）：默认「下次需付款」，可手改；清空不许把这行丢掉
+    const st = dirty("高才"), { api } = attach(st);
+    group = "八、名称：手改 / 清空 / 空格";
+    st.nextPay.label = "收尾款";
+    eq(api.stToEngine(false).next_pay.item, "收尾款", "手改名称随单");
+    st.nextPay.label = "";
+    eq(api.stToEngine(false).next_pay.item, "下次需付款", "名称清空＝回落默认，这行不丢");
+    st.nextPay.label = "  第三期款  ";
+    eq(api.stToEngine(false).next_pay.item, "第三期款", "名称去首尾空格");
+    ok(api.stToEngine(false).next_pay.hkd_equiv === 33600, "改名称不碰金额与等值");
+  }
+  {   // 默认名称三处同值：初值 / 切业务·清空 / 解析回填——改了一处漏两处就会各不相同
+    group = "八、名称：三处默认值一致";
+    const blanks = [...src.matchAll(/nextPay(?::| = )\s*(\{[^\n]*\})/g)].map(m => m[1].trim());
+    eq(blanks.length, 3, "下次需付默认值共三处（初值 / 金额区复位 / 解析回填）", JSON.stringify(blanks));
+    ok(blanks.every(b => b === blanks[0]), "三处逐字相同", JSON.stringify(blanks));
+    ok(/label: "下次需付款"/.test(blanks[0]), "默认名称＝下次需付款", blanks[0]);
+  }
   {
     // 模板结构：入口在「合同内款项」卡内（该卡只对非续期显示），不再只挂高才
+    group = "八、模板结构";
     const cardIdx = src.indexOf(`<div class="card" v-if="st.biz !== '续期'">`);
     const npIdx = src.indexOf('<span class="tag gray">下次需付</span>');
     const nextCardIdx = src.indexOf('<div class="card">', cardIdx);
     ok(cardIdx >= 0 && npIdx > cardIdx && nextCardIdx > npIdx, "入口位于非续期金额卡内");
     ok(!/v-if="st\.biz === '高才'">\s*<div class="st-sec-head"><span class="tag gray">下次需付/.test(src),
        "入口不再只挂高才");
+    // 行结构（2026-12-05）：名称框在前、两个金额框在后——名称框绑 st.nextPay.label
+    ok(/<span class="row-label next">[^<]*<span class="sdot"[^>]*><\/span><input v-model\.trim="st\.nextPay\.label" placeholder="下次需付款"><\/span>\s*<span class="st-amt"><span class="pfx">¥<\/span><input type="number" v-model\.number="st\.nextPay\.cny" @input="stSync\(st\.nextPay, 'cny'\)"[\s\S]*?v-model\.number="st\.nextPay\.hkd" @input="stSync\(st\.nextPay, 'hkd'\)"/.test(src),
+       "下次需付行＝名称框 + ¥ 框 + HK$ 框（联动照旧）");
+    ok(!/<span class="tag gray">下次需付<\/span>[\s\S]{0,160}<span><\/span>/.test(src), "行名不再留空");
   }
   end();
 } catch (e) {
