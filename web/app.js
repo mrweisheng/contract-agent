@@ -1210,6 +1210,7 @@ const app = createApp({
       text: "", notes: [], rate: null, parsing: false, parseSec: 0, generating: false,
       result: null, preview: null,
       rateDay: "", rateBasis: "today", ratePicker: false, rateDates: [],
+      rateFirst: "", rateView: "",   // 汇率日历：可选起点（最早快照日）/ 正在看的年月
       biz: "两地牌", vehicle: "",
       group: "", customer: "", date: "", port: "深圳湾", settle_type: "收尾款",
       settle_custom: "",   // 解析出的结算类型不在快捷选项里时，原样存这里供回显
@@ -2400,37 +2401,90 @@ const app = createApp({
       } catch { /* 取不到就留空，生成时服务端再取 */ }
     }
 
-    /* 历史汇率日期选择：最近 10 天逐日列出，有快照的可选并直接展示当天汇值，
-       无快照置灰——不存在"选了却拉不到"的路径。今天永远可选（回到实时汇率）。 */
-    const stRateDays = computed(() => {
+    /* 历史汇率日历（2026-12-05 定稿，取代原「最近 10 天」下拉）：
+       快照永久保留，可选范围＝[现存最早一条快照, 今天]，再往前没有记录、不可选；
+       没有自己快照的日子（周末/节假日）沿用 ≤该日最近一条快照——主流做法，与服务端取值同口径。
+       只改交互外观：选日后的取值（stFetchRate）、出单数据（stRatePayload）、×1.01 加成全部未动。 */
+    const stRateGrid = computed(() => {
+      const view = st.rateView;
+      if (!view) return [];
+      const [y, m] = view.split("-").map(Number);                // rateView＝正在看的年月 YYYY-MM
       const today = todayISO();
+      const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7;     // 当月 1 号前的空位（周一起排）
+      const days = new Date(y, m, 0).getDate();
+      // 沿用取值按日期升序扫：这里排一次，服务端乱序返回也不会取错（条数很小，开销可忽略）
+      const list = st.rateDates.slice().sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+      const snap = new Map(list.map(e => [e.day, e.cny_to_hkd]));
       const out = [];
-      for (let i = 0; i < 10; i++) {
-        const dt = new Date(Date.now() - i * 86400000);
-        const day = dt.toISOString().slice(0, 10);
-        const hit = st.rateDates.find(e => e.day === day);
+      for (let i = 0; i < lead; i++) out.push(null);
+      for (let d = 1; d <= days; d++) {
+        const day = y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+        const wd = new Date(y, m - 1, d).getDay();
+        const isToday = day === today, future = day > today;
+        const own = snap.has(day);                               // 当天有自己的快照
+        let from = null;                                         // ≤该日最近一条快照
+        if (!own) for (const e of list) { if (e.day > day) break; from = e; }
+        const carried = !own && !isToday && !future && from ? from : null;   // 休市日沿用
+        const rate = future ? null : own ? snap.get(day) : carried ? carried.cny_to_hkd : null;   // 未来日期一律不显示汇率
+        const text = rate === null ? (isToday ? "实时" : "") : Number(rate).toFixed(5);
+        const when = m + "月" + d + "日 周" + "日一二三四五六"[wd];
         out.push({
           day,
-          label: day === today ? "今天" : day.slice(5).replace("-", "/"),
-          week: "周" + "日一二三四五六"[dt.getDay()],
-          today: day === today,
-          has: day === today || !!hit,
-          rate: hit ? hit.cny_to_hkd : null,
+          num: d,
+          text,
+          today: isToday,
+          carry: !!carried,
+          disabled: future || (!isToday && rate === null),        // 未来 / 没有任何汇率可用
+          on: st.rateBasis === "history" ? st.rateDay === day : isToday,   // 当前生效的是哪一天
+          tip: isToday ? "今天 · 实时汇率"
+             : rate === null ? (future ? "未到日期，不可选" : "无汇率记录，不可选")
+             : carried ? when + " · 休市日，沿用 " + carried.day.slice(5).replace("-", "/") + " 汇率 1¥＝" + text
+             : when + " · 1¥＝" + text + " HK$",
         });
       }
       return out;
     });
     const stRateLabel = computed(() =>
       st.rateBasis === "history" ? (st.rateDay || "").slice(5).replace("-", "/") + " 汇率" : "今天");
+    /* 打开日历：视图落在当前生效日所在月（没选过＝当月）；每次打开都重取快照表与可选起点
+       （永久保留后快照只增不减，今天的汇值也可能已刷新）。 */
     async function stToggleRatePicker() {
-      st.ratePicker = !st.ratePicker;
-      if (st.ratePicker && !st.rateDates.length) {
-        try {
-          const r = await fetch("/api/settlement/rate/dates");
-          if (r.ok) st.rateDates = (await r.json()).days || [];
-        } catch { /* 拉不到就按"只有今天可选"展示 */ }
-      }
+      if (st.ratePicker) { st.ratePicker = false; return; }
+      st.rateView = (st.rateBasis === "history" && st.rateDay ? st.rateDay : todayISO()).slice(0, 7);
+      st.ratePicker = true;
+      try {
+        const r = await fetch("/api/settlement/rate/dates");
+        if (r.ok) {
+          const d = await r.json();
+          st.rateDates = d.days || [];
+          st.rateFirst = d.first_day || "";
+        }
+      } catch { /* 拉不到就按「只有今天可选」展示 */ }
     }
+    /* 翻月：只能在 [起点所在月, 本月] 之间翻，到头的按钮禁用；没有快照时只有当月可看。 */
+    const stRateMonth = computed(() => st.rateView
+      ? st.rateView.slice(0, 4) + " 年 " + Number(st.rateView.slice(5)) + " 月" : "");
+    const stRateCanPrev = computed(() => st.rateFirst !== "" && st.rateView > st.rateFirst.slice(0, 7));
+    const stRateCanNext = computed(() => st.rateView < todayISO().slice(0, 7));
+    function stRateShift(delta) {           // delta = -1 / +1 个月
+      if (!st.rateView) return;             // 视图还没落定（浮层未开）：翻月不做任何事，不会算出 NaN
+      const [y, m] = st.rateView.split("-").map(Number);
+      const dt = new Date(y, m - 1 + delta, 1);
+      st.rateView = dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0");
+    }
+    /* 关浮层的时机：焦点整个离开汇率控件才算——胶囊 ↔ 浮层内部是同一次停留，
+       键盘 Tab 进日历不能被关掉（relatedTarget 是浮层里的按钮）。 */
+    function stRateBlur(e) {
+      const to = e.relatedTarget;
+      if (!(to && e.currentTarget.contains(to))) st.ratePicker = false;
+    }
+    /* 选日入口：键盘在日历格里按回车选完，焦点先还给胶囊（格子会随浮层一起移除，否则焦点丢到页面上）。 */
+    async function stRatePick(day) {
+      const a = document.activeElement;
+      if (a && a.closest && a.closest(".st-rate-pop")) document.querySelector(".st-rate-day").focus();
+      await stPickRateDay(day);
+    }
+
     async function stPickRateDay(day) {
       st.ratePicker = false;
       await stFetchRate(day === todayISO() ? "" : day);
@@ -2770,7 +2824,8 @@ const app = createApp({
       isInvoice, inv, INV_METHODS, INV_CURRENCIES, INV_PAYEE, invCur, invAmountText, invCNText, invDate, invSign, invSeal,
       invScroll, invSheet, invDownload, invExportPng, invNew, invReserve, invEdited, invCopyImage, invCloseCopy, invMethodOn,
       invFocusin, invFocusout, invPointerdown, invPreviewDown,
-      stRateDays, stRateLabel, stToggleRatePicker, stPickRateDay, stPorts, stSetBiz, stFeeNames, stFollowTail, stPresets,
+      stRateGrid, stRateLabel, stRateMonth, stRateCanPrev, stRateCanNext, stRateShift,
+      stToggleRatePicker, stPickRateDay, stRateBlur, stRatePick, stPorts, stSetBiz, stFeeNames, stFollowTail, stPresets,
       stParse, stGenerate, stSync, stAddFee, stAddPaid, stAddRecv, stAddRenew, stRenewOn, stRenewGift, stRenewPaid, paidHasAmt, paidHkdOf, paidCnyOf, paidOnHkd, paidOnCny, stReset, stFetchRate, saveAs, icon,
       isContracts, ct, ctEmpty, ctFetch, ctReset, ctQuick, ctWord, ctPdf,
       ctItems, ctCounts, ctSetView, ctSetStatus, ctSigUrl, ctShortTime, ctPhone,
@@ -3227,25 +3282,40 @@ const app = createApp({
                 <span class="st-chip" v-if="st.settle_custom && st.settle_type === st.settle_custom" title="解析出的结算类型，按原文显示"><input type="radio" :value="st.settle_custom" v-model="st.settle_type" id="st-t0"><label for="st-t0">{{ st.settle_custom }}</label></span>
               </div>
             </div>
-            <div class="st-head-row">
+            <div class="st-head-row st-rate-row">
               <span class="hl" title="实时汇率，与百度同口径"><span v-html="icon('exchange','st-ic')" style="color:#d97706"></span></span>
               <span class="st-rate">1¥＝<b>{{ st.rate || '…' }}</b> HK$</span>
-              <span class="st-rate-wrap" @focusout="st.ratePicker = false">
+              <span class="st-rate-wrap" @focusout="stRateBlur" @keydown.esc="st.ratePicker = false">
                 <button type="button" class="st-rate-day" :class="{ hist: st.rateBasis === 'history' }"
-                        :title="st.rateBasis === 'history' ? '当前用 ' + st.rateDay + ' 的汇率，点击改回/换日' : '默认当天实时汇率，点击可改用最近 10 天内某天的汇率'"
+                        :title="st.rateBasis === 'history' ? '当前用 ' + st.rateDay + ' 的汇率，点击换日或改回今天' : '默认当天实时汇率，点击可改用之前某天的汇率'"
                         @click="stToggleRatePicker">
                   {{ stRateLabel }}<i>▾</i>
                 </button>
-                <div class="st-rate-pop" v-if="st.ratePicker">
-                  <button type="button" v-for="d in stRateDays" :key="d.day" class="st-rate-opt"
-                          :class="{ on: d.day === st.rateDay && st.rateBasis === 'history', off: !d.has }"
-                          :disabled="!d.has" @click="stPickRateDay(d.day)">
-                    <span>{{ d.label }}</span><span class="wk">{{ d.week }}</span>
-                    <i class="rt" v-if="d.rate">1¥＝{{ d.rate }}</i>
-                    <i class="rt" v-else-if="d.today">实时</i>
-                    <i v-else-if="!d.has" class="no">无记录</i>
-                  </button>
-                  <div class="st-rate-tip">灰色＝当天没开过系统，无该日汇率；<br>历史汇率自上线起按日积累</div>
+                <!-- 日历浮层挂在汇率行上（左缘对齐表单内容区）。@mousedown.prevent：点浮层内不挪焦点，
+                     浮层不会被自己的 focusout 提前关掉（否则日期按钮的 click 会丢）。
+                     不可用的格子/箭头不用原生 disabled：浏览器对禁用态按钮「吞掉事件、却照样挪焦点」，
+                     点到灰日期日历会直接消失——改用 aria-disabled + 点击保护，事件照常冒泡、提示也还在 -->
+                <div class="st-rate-pop" v-if="st.ratePicker" @mousedown.prevent>
+                  <div class="st-cal-head">
+                    <button type="button" class="st-cal-nav" :class="{ off: !stRateCanPrev }"
+                            :aria-disabled="stRateCanPrev ? null : 'true'" title="上个月" @click="stRateCanPrev && stRateShift(-1)">‹</button>
+                    <b>{{ stRateMonth }}</b>
+                    <button type="button" class="st-cal-nav" :class="{ off: !stRateCanNext }"
+                            :aria-disabled="stRateCanNext ? null : 'true'" title="下个月" @click="stRateCanNext && stRateShift(1)">›</button>
+                  </div>
+                  <div class="st-cal-week"><span v-for="w in ['一', '二', '三', '四', '五', '六', '日']" :key="w">{{ w }}</span></div>
+                  <div class="st-cal-grid">
+                    <template v-for="(d, i) in stRateGrid" :key="i">
+                      <span v-if="!d"></span>
+                      <button v-else type="button" class="st-cal-day"
+                              :class="{ today: d.today, on: d.on, carry: d.carry, off: d.disabled }"
+                              :aria-disabled="d.disabled ? 'true' : null" :title="d.tip"
+                              @click="!d.disabled && stRatePick(d.day)">
+                        <i>{{ d.num }}</i><em>{{ d.text }}</em>
+                      </button>
+                    </template>
+                  </div>
+                  <div class="st-rate-tip">数字＝当日 1¥ 兑 HK$；浅色＝休市日，沿用上一交易日汇率</div>
                 </div>
               </span>
             </div>

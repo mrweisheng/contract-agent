@@ -43,10 +43,11 @@ def today_rate() -> dict:
 
 def rate_for_date(date_iso: str) -> dict:
     """指定日期的 CNY→HKD：取 ≤该日的最近一条按日快照（周末休市/停机日沿用上一交易日报价）。
-    无任何快照（上线初期）抛 FXError——宁可报错，不静默用今天的汇率冒充历史汇率。"""
+    无任何快照（早于上线、可选范围之前）抛 FXError——宁可报错，不静默用今天的汇率冒充历史汇率。"""
+    date_iso = _check_date(date_iso)
     snap = store.fx_daily_get_le("HKD", "CNY", date_iso)
     if not snap:
-        raise fx.FXError(f"{date_iso} 及之前暂无汇率记录（历史汇率自上线起按日积累，最近 10 天内可选）")
+        raise fx.FXError(f"{date_iso} 及之前暂无汇率记录（最早可选 {first_rate_day() or '—'}）")
     return {
         "cny_to_hkd": round(1 / snap["rate"], 5),
         "source": "历史汇率",
@@ -56,9 +57,26 @@ def rate_for_date(date_iso: str) -> dict:
     }
 
 
+def _check_date(date_iso: str) -> str:
+    """历史汇率入参校验：必须是合法的 YYYY-MM-DD 且不晚于今天。
+    只管入参合法性，不参与任何计算——未来日期没有「历史」可言，乱传的串也不该进查询。"""
+    try:
+        d = datetime.date.fromisoformat(str(date_iso or "").strip())
+    except ValueError:
+        raise fx.FXError("日期格式应为 YYYY-MM-DD")
+    if d > datetime.date.today():
+        raise fx.FXError("只能选择今天或之前的汇率")
+    return d.isoformat()
+
+
+def first_rate_day() -> str:
+    """日历可选范围的起点＝现存最早一条快照的日期；无快照为空串（此时只有今天可选）。"""
+    return store.fx_daily_first_day("HKD", "CNY")
+
+
 def rate_dates() -> list:
-    """最近 10 天内已有汇率快照的日期与 CNY→HKD 汇值（升序）——
-    前端日期选择器据此置灰无数据日，并直接展示每天的汇率。"""
+    """全部已有汇率快照的日期与 CNY→HKD 汇值（升序）——
+    前端日历据此标注每天的汇率；没快照的日子由前端按「≤该日最近一条」标成沿用。"""
     return [{"day": s["day"], "cny_to_hkd": round(1 / s["rate"], 5)}
             for s in store.fx_daily_map("HKD", "CNY")]
 

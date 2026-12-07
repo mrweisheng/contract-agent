@@ -328,6 +328,16 @@ sudo -u contract git -C /opt/contract-agent pull          # 或按贵司方式�
 systemctl restart contract-agent
 ```
 
+> **汇率历史补录（日历版上线后执行一次）**：新版把按日汇率快照改为永久保留。部署后跑一次补录脚本，把库里缺的交易日补齐（已有快照不覆盖）。**必须在新版部署之后跑**——旧版每次取汇率都会删掉 10 天前的记录，先补会被删掉。
+>
+> ```bash
+> cd /opt/contract-agent
+> sudo -u contract venv/bin/python scripts/fx_backfill.py            # 先预览（默认最近 30 天）
+> sudo -u contract venv/bin/python scripts/fx_backfill.py --apply    # 写入
+> ```
+>
+> 撤销加 `--undo`；补更早的加 `--since YYYY-MM-DD`。脚本取不到官方交易日日历时会拒绝写入（识别不了节假日），确认窗口内没有法定节假日后可加 `--weekdays-only`。
+
 ### 回滚
 
 ```bash

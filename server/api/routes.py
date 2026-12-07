@@ -764,8 +764,10 @@ def settlement_rate(date: Optional[str] = None):
 
 @router.get("/settlement/rate/dates")
 def settlement_rate_dates():
-    """最近 10 天内已有汇率快照的日期与汇值——前端日期选择器据此置灰无数据日并展示每天汇率。"""
+    """全部已有汇率快照的日期与汇值 + 可选范围起点——前端日历据此标注每天的汇率，
+    first_day 之前的日期没有任何汇率记录、不可选。"""
     return {"days": settlement_svc.rate_dates(),
+            "first_day": settlement_svc.first_rate_day(),
             "today": datetime.date.today().isoformat()}
 
 

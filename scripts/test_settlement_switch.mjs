@@ -265,7 +265,7 @@ try {
     }
     const head = assigned(FN.stHeadDefaults), bodyKeys = assigned(FN.stBodyDefaults);
     const NOT_FORM = ["text", "notes", "rate", "parsing", "parseSec", "generating", "result", "preview",
-                      "rateDay", "rateBasis", "ratePicker", "rateDates"];   // 运行态/汇率/原文：复位另有其人（stReset）
+                      "rateDay", "rateBasis", "ratePicker", "rateDates", "rateFirst", "rateView"];   // 运行态/汇率/原文：复位另有其人（stReset）
     ok(keys.length >= 20, "读到 st 第一层字段", `实得 ${keys.join(",")}`);
     for (const k of keys)
       ok(head.includes(k) || bodyKeys.includes(k) || k === "biz" || NOT_FORM.includes(k),

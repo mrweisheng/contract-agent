@@ -676,29 +676,40 @@ label.ck:hover .lf-ck { border-color: var(--ai); }
 .st-head-row .st-rate { display: inline-flex; align-items: center; gap: 5px;
                         font-size: 12px; color: var(--muted); white-space: nowrap; }
 .st-head-row .st-rate b { color: var(--ink); font-weight: 600; font-size: 13.5px; }
-/* 汇率日期标签 + 最近 10 天选择浮层：有快照可选、无快照置灰，杜绝"选了拉不到" */
-.st-rate-wrap { position: relative; display: inline-flex; }
+/* 汇率日期标签 + 日历选择浮层（2026-12-05）：浮层挂在汇率行上、左缘对齐表单内容区；
+   可选范围＝[最早快照日, 今天]，休市日沿用上一交易日汇率（浅色数字） */
+.st-rate-row { position: relative; }
+.st-rate-wrap { display: inline-flex; }
 .st-rate-day { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line);
                background: #fff; border-radius: 999px; padding: 3px 10px; cursor: pointer;
                font-family: var(--sans); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .st-rate-day i { font-style: normal; font-size: 9px; line-height: 1; }
 .st-rate-day:hover { border-color: var(--ai); color: var(--ai); }
 .st-rate-day.hist { border-color: var(--ai); color: var(--ai); background: #fffdf4; }
-.st-rate-pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; width: 200px;
+.st-rate-pop { position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; width: min(340px, 100%);
                background: var(--paper); border: 1px solid var(--line); border-radius: 10px;
-               box-shadow: 0 10px 28px rgba(49,42,31,.16); padding: 7px; }
-.st-rate-opt { display: flex; align-items: center; gap: 7px; width: 100%; border: 0;
-               background: none; cursor: pointer; padding: 6px 9px; border-radius: 7px;
-               font-family: var(--sans); font-size: 12.5px; color: var(--ink); text-align: left; }
-.st-rate-opt .wk { color: var(--muted); font-size: 11px; }
-.st-rate-opt .rt { margin-left: auto; font-style: normal; font-size: 11.5px; color: var(--ink);
-                   font-weight: 600; font-variant-numeric: tabular-nums; }
-.st-rate-opt.off .rt { color: var(--muted); font-weight: 400; }
-.st-rate-opt .no { margin-left: auto; font-style: normal; font-size: 10px; color: #c2bbae; }
-.st-rate-opt:hover:not(:disabled) { background: #f6f1e4; }
-.st-rate-opt.on { background: #f6efdb; color: var(--ai); font-weight: 600; }
-.st-rate-opt.off { cursor: not-allowed; color: #c2bbae; }
-.st-rate-tip { border-top: 1px solid var(--line-soft); margin-top: 5px; padding: 7px 9px 3px;
+               box-shadow: 0 10px 28px rgba(49,42,31,.16); padding: 8px; }
+.st-cal-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: 5px; }
+.st-cal-head b { font-size: 12.5px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.st-cal-nav { width: 26px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: none;
+              color: var(--ink-2); font-size: 17px; line-height: 1; cursor: pointer; }
+.st-cal-nav:hover:not(.off) { background: #f6f1e4; color: var(--ai); }
+.st-cal-nav.off { color: #c2bbae; cursor: not-allowed; }
+.st-cal-week, .st-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.st-cal-week { padding-bottom: 3px; text-align: center; font-size: 10.5px; color: var(--muted); }
+.st-cal-day { display: flex; flex-direction: column; align-items: center; height: 42px; padding: 4px 0 3px;
+              border: 1px solid transparent; border-radius: 7px; background: none; cursor: pointer;
+              font-family: var(--sans); color: var(--ink); }
+.st-cal-day i { font-style: normal; font-size: 11.5px; line-height: 14px; }
+.st-cal-day em { font-style: normal; font-size: 9.5px; line-height: 12px; color: var(--muted);
+                 font-variant-numeric: tabular-nums; white-space: nowrap; }
+.st-cal-day:hover:not(.off) { background: #f6f1e4; }
+.st-cal-day.today { border-color: var(--ai); }
+.st-cal-day.on { background: var(--ai); border-color: var(--ai); color: #fff; }
+.st-cal-day.on em { color: rgba(255,255,255,.88); }
+.st-cal-day.carry:not(.on) em { color: #c4bcae; }
+.st-cal-day.off { color: #c2bbae; cursor: not-allowed; }
+.st-rate-tip { border-top: 1px solid var(--line-soft); margin-top: 6px; padding: 6px 2px 1px;
                font-size: 10.5px; color: var(--muted); line-height: 1.6; }
 
 /* 金额输入：固定币种前缀 */

@@ -286,11 +286,12 @@ def fx_put(base: str, quote: str, rate: float, source: str):
         )
 
 
-FX_DAILY_KEEP_DAYS = 10   # 历史汇率可选窗口：自上线起按日积累，只留最近 10 天
+# 历史汇率快照永久保留（2026-12-05 定稿；此前只留最近 10 天、到期自动删——
+# 那期间删掉的旧档找不回来，所以可选范围的起点＝现存最早一条快照）。
 
 
 def fx_daily_put(base: str, quote: str, day: str, rate: float, source: str):
-    """当日快照 UPSERT——同日多次拉取后写覆盖先写＝当日最后一次；顺带清窗口外旧档。"""
+    """当日快照 UPSERT——同日多次拉取后写覆盖先写＝当日最后一次。永久保留，不删旧档。"""
     with _lock, _conn() as c:
         c.execute(
             "INSERT INTO fx_daily(base,quote,day,rate,source,fetched_at) VALUES(?,?,?,?,?,?) "
@@ -298,34 +299,38 @@ def fx_daily_put(base: str, quote: str, day: str, rate: float, source: str):
             "source=excluded.source, fetched_at=excluded.fetched_at",
             (base, quote, day, rate, source, _now()),
         )
-        c.execute(
-            "DELETE FROM fx_daily WHERE base=? AND quote=? "
-            "AND day < date('now','localtime', ?)",
-            (base, quote, f"-{FX_DAILY_KEEP_DAYS - 1} days"),
-        )
 
 
-def fx_daily_dates(base: str, quote: str, days: int = FX_DAILY_KEEP_DAYS) -> list:
-    """最近 N 天内已有快照的日期（升序）——前端日期选择器据此置灰无数据日。"""
+def fx_daily_dates(base: str, quote: str) -> list:
+    """已有快照的全部日期（升序）——前端日期选择器据此标注有汇率的日期。"""
     with _conn() as c:
         rows = c.execute(
-            "SELECT day FROM fx_daily WHERE base=? AND quote=? "
-            "AND day >= date('now','localtime', ?) ORDER BY day",
-            (base, quote, f"-{days - 1} days"),
+            "SELECT day FROM fx_daily WHERE base=? AND quote=? ORDER BY day",
+            (base, quote),
         ).fetchall()
         return [r["day"] for r in rows]
 
 
-def fx_daily_map(base: str, quote: str, days: int = FX_DAILY_KEEP_DAYS) -> list:
-    """最近 N 天内已有快照的日期与当日 HKD→CNY 原始汇率（升序）——
-    供前端日期选择器直接展示每天汇值，业务选日之前心里有数。"""
+def fx_daily_map(base: str, quote: str) -> list:
+    """已有快照的全部日期与当日 HKD→CNY 原始汇率（升序）——
+    供前端日历直接展示每天汇值，业务选日之前心里有数。"""
     with _conn() as c:
         rows = c.execute(
-            "SELECT day, rate FROM fx_daily WHERE base=? AND quote=? "
-            "AND day >= date('now','localtime', ?) ORDER BY day",
-            (base, quote, f"-{days - 1} days"),
+            "SELECT day, rate FROM fx_daily WHERE base=? AND quote=? ORDER BY day",
+            (base, quote),
         ).fetchall()
         return [{"day": r["day"], "rate": r["rate"]} for r in rows]
+
+
+def fx_daily_first_day(base: str, quote: str) -> str:
+    """现存最早一条快照的日期；无快照返回空串。这是日历可选范围的起点——
+    再往前的日期没有任何汇率记录（也无上一交易日可沿用），不允许选。"""
+    with _conn() as c:
+        row = c.execute(
+            "SELECT MIN(day) FROM fx_daily WHERE base=? AND quote=?",
+            (base, quote),
+        ).fetchone()
+        return (row[0] or "") if row else ""
 
 
 def fx_daily_get_le(base: str, quote: str, day: str):
