@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from api import store
+from engine import fx_lock
 from api.routes import router
 from api.open_api import router as open_router
 from api.users_api import router as users_router
@@ -54,6 +55,7 @@ app.include_router(forward_router)
 app.include_router(receipts_router)
 app.include_router(materials_router)
 store.init()
+fx_lock.start()   # 结算单每日固定汇率调度器：每天 9:30 锁价（engine/fx_lock.py），常驻线程
 
 
 @app.middleware("http")

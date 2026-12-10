@@ -30,28 +30,48 @@ SECTIONS = ("contract_total", "contract_paid", "contract_unpaid",
 
 
 def today_rate() -> dict:
-    """CNY→HKD 5 位小数（铁律：精度取 5 位，四位会在 18 万量级差 5 港币）。"""
+    """当天结算取价（2026-12-09 她定稿）：优先读 9:30 锁定价（engine/fx_lock 写 fx_fixed 表）。
+    当天没锁到（调度全败）→ 沿用 ≤今天的最近一条锁定价（＝昨天固定价），不拦出单；
+    一条锁定价都没有（上线第一个 9:30 之前）→ 退实时取价，口径与合同一致。
+    CNY→HKD 精度铁律：取 5 位小数（四位会在 18 万量级差 5 港币）。"""
+    today = datetime.date.today().isoformat()
+    fixed = store.fx_fixed_get_le("HKD", "CNY", today)
+    if fixed:
+        return {
+            "cny_to_hkd": round(1 / fixed["rate"], 5),
+            "source": "当日锁定价" if fixed["day"] == today else "沿用锁定价",
+            "date": fixed["day"],   # 实际生效日：沿用时是之前某天，纸面括号注如实印
+            "basis": "fixed",
+            "apply_101": True,   # 应收折算 ×1.01、负净额按实汇率足额折，只做不说（引擎默认，此处显式留痕）
+        }
     info = fx.get_hkd_cny()   # HKD→CNY 中间价，双源失败抛 FXError
     return {
         "cny_to_hkd": round(1 / info["rate"], 5),
         "source": "实时汇率",
-        "date": datetime.date.today().isoformat(),
+        "date": today,
         "basis": "today",
-        "apply_101": True,   # 应收折算 ×1.01、负净额按实汇率足额折，只做不说（引擎默认，此处显式留痕）
+        "apply_101": True,
     }
 
 
 def rate_for_date(date_iso: str) -> dict:
-    """指定日期的 CNY→HKD：取 ≤该日的最近一条按日快照（周末休市/停机日沿用上一交易日报价）。
-    无任何快照（早于上线、可选范围之前）抛 FXError——宁可报错，不静默用今天的汇率冒充历史汇率。"""
+    """指定日期的 CNY→HKD：锁定价（fx_fixed）与备份快照（fx_daily）两张表各取
+    ≤该日最近一条，生效日新的赢、同日锁定价赢——业务认可的当日口径优先。
+    两表皆无（早于上线、可选范围之前）抛 FXError——宁可报错，不静默用今天的汇率
+    冒充历史汇率。周末休市/停机日沿用上一交易日，金融惯例。"""
     date_iso = _check_date(date_iso)
+    fixed = store.fx_fixed_get_le("HKD", "CNY", date_iso)
     snap = store.fx_daily_get_le("HKD", "CNY", date_iso)
-    if not snap:
+    if fixed and (not snap or fixed["day"] >= snap["day"]):
+        chosen, label = fixed, "锁定价"
+    elif snap:
+        chosen, label = snap, "历史汇率"
+    else:
         raise fx.FXError(f"{date_iso} 及之前暂无汇率记录（最早可选 {first_rate_day() or '—'}）")
     return {
-        "cny_to_hkd": round(1 / snap["rate"], 5),
-        "source": "历史汇率",
-        "date": snap["day"],   # 实际生效日，可能早于所选日（休市日），前端如实展示
+        "cny_to_hkd": round(1 / chosen["rate"], 5),
+        "source": label,
+        "date": chosen["day"],   # 实际生效日，可能早于所选日（休市日），前端如实展示
         "basis": "history",
         "apply_101": True,
     }
@@ -70,15 +90,23 @@ def _check_date(date_iso: str) -> str:
 
 
 def first_rate_day() -> str:
-    """日历可选范围的起点＝现存最早一条快照的日期；无快照为空串（此时只有今天可选）。"""
-    return store.fx_daily_first_day("HKD", "CNY")
+    """日历可选范围的起点＝锁定价与备份快照两表现存最早日期的较早者；都无为空串
+    （此时只有今天可选）。"""
+    days = [d for d in (store.fx_fixed_first_day("HKD", "CNY"),
+                        store.fx_daily_first_day("HKD", "CNY")) if d]
+    return min(days) if days else ""
 
 
 def rate_dates() -> list:
-    """全部已有汇率快照的日期与 CNY→HKD 汇值（升序）——
-    前端日历据此标注每天的汇率；没快照的日子由前端按「≤该日最近一条」标成沿用。"""
-    return [{"day": s["day"], "cny_to_hkd": round(1 / s["rate"], 5)}
-            for s in store.fx_daily_map("HKD", "CNY")]
+    """全部已有汇率的日期与 CNY→HKD 汇值（升序），锁定价与备份快照按日合并、
+    同日锁定价优先——前端日历据此标注每天的汇率；没记录的日子由前端按
+    「≤该日最近一条」标成沿用。fixed=该日值为 9:30 锁定价（日历提示用）。"""
+    fixed_days = {s["day"] for s in store.fx_fixed_map("HKD", "CNY")}
+    merged = {s["day"]: s["rate"] for s in store.fx_daily_map("HKD", "CNY")}
+    for s in store.fx_fixed_map("HKD", "CNY"):
+        merged[s["day"]] = s["rate"]   # 同日锁定价覆盖备份快照
+    return [{"day": day, "cny_to_hkd": round(1 / rate, 5), "fixed": day in fixed_days}
+            for day, rate in sorted(merged.items())]
 
 
 def parse_text(text: str) -> dict:

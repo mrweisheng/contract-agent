@@ -1211,6 +1211,7 @@ const app = createApp({
       result: null, preview: null,
       rateDay: "", rateBasis: "today", ratePicker: false, rateDates: [],
       rateFirst: "", rateView: "",   // 汇率日历：可选起点（最早快照日）/ 正在看的年月
+      rateFailWarn: false, rateRetrying: false,   // 9:30 锁价失败提示弹窗（每天最多弹一次）与重试中
       biz: "两地牌", vehicle: "",
       group: "", customer: "", date: "", port: "深圳湾", settle_type: "收尾款",
       settle_custom: "",   // 解析出的结算类型不在快捷选项里时，原样存这里供回显
@@ -2381,6 +2382,37 @@ const app = createApp({
       if (!stInit) { stInit = true; stDefaults(); }
       stFetchRate();
       stSchedulePreview();                     // 右侧立即出模板稿
+      stRateLockCheck();                       // 9:30 锁价失败才提示（当天一次），平时静默
+    }
+
+    /* 每日固定汇率（2026-12-09 定稿）：每天 9:30 服务端锁一个价，全天结算都用它。
+       锁价失败时出单不受影响（自动沿用最近锁定价），但要让经办知道今天不是今天的价——
+       过 9:40 仍未锁定才弹，且当天只弹一次（localStorage 记弹过哪天），重试中/9:30 前不弹。 */
+    async function stRateLockCheck() {
+      try {
+        const r = await fetch("/api/settlement/rate/status");
+        if (!r.ok) return;
+        const d = await r.json();
+        const shown = localStorage.getItem("fxLockWarnDay") === todayISO();
+        st.rateFailWarn = !!d.warn && !shown;
+        if (st.rateFailWarn) localStorage.setItem("fxLockWarnDay", todayISO());
+      } catch { /* 状态接口挂了就当没事，出单走服务端自己的取价 */ }
+    }
+
+    async function stRateRetry() {
+      st.rateRetrying = true;
+      try {
+        const d = await postJSON("/api/settlement/rate/refresh", {});
+        if (d.status === "locked") {
+          st.rateFailWarn = false;
+          localStorage.removeItem("fxLockWarnDay");
+          await stFetchRate();                 // 弹窗期间可能一直显示着沿用的旧价，刷新回当天锁定价
+          toast("已锁定今天汇率 1¥＝" + st.rate, "ok");
+        } else {
+          toast("还是没拉到，后台每 30 分钟自动重试", "error", 3500);
+        }
+      } catch { toast("重试失败，稍后再试", "error", 3000); }
+      st.rateRetrying = false;
     }
 
     async function stFetchRate(day) {
@@ -2415,6 +2447,7 @@ const app = createApp({
       // 沿用取值按日期升序扫：这里排一次，服务端乱序返回也不会取错（条数很小，开销可忽略）
       const list = st.rateDates.slice().sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
       const snap = new Map(list.map(e => [e.day, e.cny_to_hkd]));
+      const fixedSet = new Set(list.filter(e => e.fixed).map(e => e.day));   // 该日值为 9:30 锁定价
       const out = [];
       for (let i = 0; i < lead; i++) out.push(null);
       for (let d = 1; d <= days; d++) {
@@ -2426,7 +2459,7 @@ const app = createApp({
         if (!own) for (const e of list) { if (e.day > day) break; from = e; }
         const carried = !own && !isToday && !future && from ? from : null;   // 休市日沿用
         const rate = future ? null : own ? snap.get(day) : carried ? carried.cny_to_hkd : null;   // 未来日期一律不显示汇率
-        const text = rate === null ? (isToday ? "实时" : "") : Number(rate).toFixed(5);
+        const text = rate === null ? (isToday ? (from ? "沿用" : "实时") : "") : Number(rate).toFixed(5);
         const when = m + "月" + d + "日 周" + "日一二三四五六"[wd];
         out.push({
           day,
@@ -2435,8 +2468,9 @@ const app = createApp({
           today: isToday,
           carry: !!carried,
           disabled: future || (!isToday && rate === null),        // 未来 / 没有任何汇率可用
-          on: st.rateBasis === "history" ? st.rateDay === day : isToday,   // 当前生效的是哪一天
-          tip: isToday ? "今天 · 实时汇率"
+          on: st.rateBasis === "today" ? isToday : st.rateDay === day,   // 当前生效的是哪一天（锁定价沿用时也如实指）
+          tip: isToday ? (own ? (fixedSet.has(day) ? "今天 · 9:30 锁定价" : "今天 · 实时汇率")
+               : from ? "今天 · 沿用锁定价" : "今天 · 实时汇率")
              : rate === null ? (future ? "未到日期，不可选" : "无汇率记录，不可选")
              : carried ? when + " · 休市日，沿用 " + carried.day.slice(5).replace("-", "/") + " 汇率 1¥＝" + text
              : when + " · 1¥＝" + text + " HK$",
@@ -2445,12 +2479,15 @@ const app = createApp({
       return out;
     });
     const stRateLabel = computed(() =>
-      st.rateBasis === "history" ? (st.rateDay || "").slice(5).replace("-", "/") + " 汇率" : "今天");
+      st.rateBasis === "history" || (st.rateBasis === "fixed" && st.rateDay !== todayISO())
+        ? (st.rateDay || "").slice(5).replace("-", "/") + " 汇率"   // 选了历史 / 沿用之前某天的锁定价
+        : "今天");                                                   // 当天锁定价就是今天的价，照常写「今天」
     /* 打开日历：视图落在当前生效日所在月（没选过＝当月）；每次打开都重取快照表与可选起点
        （永久保留后快照只增不减，今天的汇值也可能已刷新）。 */
     async function stToggleRatePicker() {
       if (st.ratePicker) { st.ratePicker = false; return; }
-      st.rateView = (st.rateBasis === "history" && st.rateDay ? st.rateDay : todayISO()).slice(0, 7);
+      st.rateView = ((st.rateBasis === "history" || st.rateBasis === "fixed") && st.rateDay
+        ? st.rateDay : todayISO()).slice(0, 7);
       st.ratePicker = true;
       try {
         const r = await fetch("/api/settlement/rate/dates");
@@ -2826,7 +2863,7 @@ const app = createApp({
       invFocusin, invFocusout, invPointerdown, invPreviewDown,
       stRateGrid, stRateLabel, stRateMonth, stRateCanPrev, stRateCanNext, stRateShift,
       stToggleRatePicker, stPickRateDay, stRateBlur, stRatePick, stPorts, stSetBiz, stFeeNames, stFollowTail, stPresets,
-      stParse, stGenerate, stSync, stAddFee, stAddPaid, stAddRecv, stAddRenew, stRenewOn, stRenewGift, stRenewPaid, paidHasAmt, paidHkdOf, paidCnyOf, paidOnHkd, paidOnCny, stReset, stFetchRate, saveAs, icon,
+      stParse, stGenerate, stSync, stAddFee, stAddPaid, stAddRecv, stAddRenew, stRenewOn, stRenewGift, stRenewPaid, paidHasAmt, paidHkdOf, paidCnyOf, paidOnHkd, paidOnCny, stReset, stFetchRate, stRateRetry, saveAs, icon,
       isContracts, ct, ctEmpty, ctFetch, ctReset, ctQuick, ctWord, ctPdf,
       ctItems, ctCounts, ctSetView, ctSetStatus, ctSigUrl, ctShortTime, ctPhone,
       ctNickFallback, ctCopyPhone, ctSig, ctOpenSig, ctCloseSig, CT_TABS,
@@ -3283,11 +3320,11 @@ const app = createApp({
               </div>
             </div>
             <div class="st-head-row st-rate-row">
-              <span class="hl" title="实时汇率，与百度同口径"><span v-html="icon('exchange','st-ic')" style="color:#d97706"></span></span>
+              <span class="hl" title="每天 9:30 锁定当日汇率，与百度同口径"><span v-html="icon('exchange','st-ic')" style="color:#d97706"></span></span>
               <span class="st-rate">1¥＝<b>{{ st.rate || '…' }}</b> HK$</span>
               <span class="st-rate-wrap" @focusout="stRateBlur" @keydown.esc="st.ratePicker = false">
-                <button type="button" class="st-rate-day" :class="{ hist: st.rateBasis === 'history' }"
-                        :title="st.rateBasis === 'history' ? '当前用 ' + st.rateDay + ' 的汇率，点击换日或改回今天' : '默认当天实时汇率，点击可改用之前某天的汇率'"
+                <button type="button" class="st-rate-day" :class="{ hist: st.rateBasis === 'history' || (st.rateBasis === 'fixed' && st.rateDay !== todayISO()) }"
+                        :title="st.rateBasis === 'history' || (st.rateBasis === 'fixed' && st.rateDay !== todayISO()) ? '当前用 ' + st.rateDay + ' 的汇率，点击换日或改回今天' : '每天 9:30 锁定的当日汇率，点击可改用之前某天的汇率'"
                         @click="stToggleRatePicker">
                   {{ stRateLabel }}<i>▾</i>
                 </button>
@@ -4067,6 +4104,20 @@ const app = createApp({
           <button v-if="result.ok" class="btn primary" @click="download">下载合同 (.docx)</button>
           <button v-if="result.ok" class="btn ghost" :disabled="pdfBusy" @click="downloadPdfNow">{{ pdfBusy ? '生成中…' : '下载合同 (.pdf)' }}</button>
           <button class="btn ghost" @click="resultModal = false">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= 汇率锁价失败提示（每天 9:30 锁价失败，当天首次进结算页弹） ================= -->
+    <div class="modal-mask" v-if="st.rateFailWarn" @click.self="st.rateFailWarn = false">
+      <div class="modal-card">
+        <div class="modal-head"><h3>今天的汇率还没锁定</h3></div>
+        <div class="modal-body">
+          <div class="note">⚠ 9:30 起拉取失败，{{ st.rateBasis === 'fixed' ? '当前用 ' + st.rateDay + ' 的锁定价' : '当前用实时汇率' }}，出单不受影响</div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn primary" :disabled="st.rateRetrying" @click="stRateRetry">{{ st.rateRetrying ? '重试中…' : '重试' }}</button>
+          <button class="btn ghost" @click="st.rateFailWarn = false">知道了</button>
         </div>
       </div>
     </div>

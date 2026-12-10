@@ -4,7 +4,9 @@
  *   - 日历网格：周一起排；每天一格，格内＝日号 + 当天 1¥ 兑 HK$；
  *   - 可选范围＝[现存最早一条快照, 今天]；再往前没有汇率记录、不可选；未来日期不可选；
  *   - 没有自己快照的日子（周末/节假日）沿用 ≤该日最近一条快照，可选、标成浅色；
- *   - 今天恒为实时汇率（没有当天快照时格内写「实时」，绝不去沿用别的日子）；
+ *   - 今天格：有自己的 9:30 锁定价→显示汇值、提示「9:30 锁定价」；有自己的非锁定快照→
+ *     显示汇值、提示「实时汇率」；啥都没有→锁价失败/未到期，写「沿用」并提示沿用
+ *     （2026-12-09 定稿：结算用每日固定汇率，失败沿用最近锁定价，不拦出单）；
  *   - 翻月只能在 [起点所在月, 本月] 之间，到头的按钮禁用；没有快照时只有当月可看；
  *   - **计算不动**：取值 stFetchRate / 出单数据 stRatePayload / 双币联动 stSync、
  *     以及服务端引擎与汇率注入，源码必须与 HEAD 逐字相同。
@@ -181,9 +183,16 @@ try {
   {
     const { api } = loaded({ rateDates: SNAP.filter(e => e.day !== "2026-12-05") });
     const d5 = cell(api, "2026-12-05");
-    eq([d5.text, d5.carry, d5.disabled, d5.today], ["实时", false, false, true], "今天没有快照：写「实时」，不沿用、可选");
-    eq(d5.tip, "今天 · 实时汇率", "提示仍是实时汇率");
+    eq([d5.text, d5.carry, d5.disabled, d5.today], ["沿用", false, false, true], "今天没有锁定价/快照：写「沿用」（锁价失败口径）、可选");
+    eq(d5.tip, "今天 · 沿用锁定价", "提示＝沿用锁定价");
     eq(cell(api, "2026-12-04").text, "1.17426", "昨天有快照照常显示，不会被今天连累");
+  }
+  {   // 2026-12-09 锁价新口径：今天格的提示按行来源三分
+    const { api } = loaded({ rateDates: SNAP.map(e => e.day === "2026-12-05" ? { ...e, fixed: true } : e) });
+    eq(cell(api, "2026-12-05").tip, "今天 · 9:30 锁定价", "今天有自己的锁定价：提示＝9:30 锁定价");
+    const { api: api2 } = loaded({ rateDates: SNAP.filter(e => e.day !== "2026-12-05")
+      .concat([{ day: "2026-12-05", cny_to_hkd: 1.17441 }]) });
+    eq(cell(api2, "2026-12-05").tip, "今天 · 实时汇率", "今天只有非锁定快照：提示＝实时汇率");
   }
   {
     const { api, st, calls } = build();     // 完全没有快照
@@ -417,7 +426,8 @@ try {
     for (const rel of ["server/settlement/compute.py", "server/settlement/render.py", "server/engine/fx.py"])
       ok(read(join(ROOT, rel)) === head(rel), `「计算不动」：${rel} 与 HEAD 逐字相同`);
     const now = read(join(ROOT, "server/settlement/service.py")), old = head("server/settlement/service.py");
-    for (const fn of ["def today_rate(", "def _apply_rate(", "def preview(", "def generate("])
+    // today_rate 已于 2026-12-09 改为锁定价口径（她定稿），行为由 server/_test_fx_lock.py 钉住，不再逐字比 HEAD
+    for (const fn of ["def _apply_rate(", "def preview(", "def generate("])
       ok(grabTop(now, fn) === grabTop(old, fn), `「计算不动」：service ${fn.slice(4, -1)} 与 HEAD 逐字相同`);
   }
 } catch (e) {

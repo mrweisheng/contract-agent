@@ -51,7 +51,7 @@ const initialState = () => new Function("reactive", `${stDecl}\nreturn st;`)(x =
 
 /* ---------- 运行真实函数的沙箱 ---------- */
 function attach(st) {
-  const calls = { toast: [], preview: 0, rate: 0 };
+  const calls = { toast: [], preview: 0, rate: 0, lockCheck: 0 };
   /* selectMenu 牵到的跨页依赖一律是记名空桩：这里只验证它对结算单表单做了什么 */
   const rec = () => {}, ref = v => ({ value: v });
   const env = {
@@ -59,6 +59,7 @@ function attach(st) {
     toast: (msg, kind) => calls.toast.push({ msg, kind }),
     stSchedulePreview: () => { calls.preview++; },
     stFetchRate: () => { calls.rate++; },
+    stRateLockCheck: () => { calls.lockCheck++; },   // 9:30 锁价失败提示（2026-12-09），进页检查
     isActive: () => false, selected: { type: "car_sale", port: "" },
     invLeave: rec, cancelPending: rec,
     result: ref(1), extractNotes: ref([1]), warnNotes: ref([1]), nlText: ref("x"),
@@ -265,7 +266,8 @@ try {
     }
     const head = assigned(FN.stHeadDefaults), bodyKeys = assigned(FN.stBodyDefaults);
     const NOT_FORM = ["text", "notes", "rate", "parsing", "parseSec", "generating", "result", "preview",
-                      "rateDay", "rateBasis", "ratePicker", "rateDates", "rateFirst", "rateView"];   // 运行态/汇率/原文：复位另有其人（stReset）
+                      "rateDay", "rateBasis", "ratePicker", "rateDates", "rateFirst", "rateView",
+                      "rateFailWarn", "rateRetrying"];   // 运行态/汇率/原文/锁价弹窗：复位另有其人（stReset/弹窗自身）
     ok(keys.length >= 20, "读到 st 第一层字段", `实得 ${keys.join(",")}`);
     for (const k of keys)
       ok(head.includes(k) || bodyKeys.includes(k) || k === "biz" || NOT_FORM.includes(k),

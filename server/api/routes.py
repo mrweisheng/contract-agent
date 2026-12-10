@@ -15,6 +15,7 @@ from typing import Optional, List
 
 from engine.types_config import TYPES, CURRENCY_OPTIONS, PORTS, get_type, template_path
 from engine import fx
+from engine import fx_lock
 from engine.builder import build_contract, derive_payment
 from engine.blank import build_blank_docx
 from engine.checker import check_rules, check_fingerprint, extract_contract_text
@@ -749,8 +750,9 @@ def settlement_parse(req: SettlementParseReq):
 
 @router.get("/settlement/rate")
 def settlement_rate(date: Optional[str] = None):
-    """CNY→HKD（5 位小数）。缺省当天实时；带 date 取 ≤该日的最近日快照（历史汇率，
-    休市/停机日沿用上一交易日）。源与合同业务同一汇率提供器（新浪主源/腾讯备源）。"""
+    """CNY→HKD（5 位小数）。缺省当天取价：优先 9:30 锁定价（fx_lock 调度器），
+    当天没锁到沿用最近锁定价，一条都没有退实时；带 date 取 ≤该日最近一条
+    （锁定价/备份快照按生效日合并），休市/停机日沿用上一交易日。"""
     if date:
         try:
             return settlement_svc.rate_for_date(date)
@@ -764,11 +766,24 @@ def settlement_rate(date: Optional[str] = None):
 
 @router.get("/settlement/rate/dates")
 def settlement_rate_dates():
-    """全部已有汇率快照的日期与汇值 + 可选范围起点——前端日历据此标注每天的汇率，
-    first_day 之前的日期没有任何汇率记录、不可选。"""
+    """全部已有汇率的日期与汇值 + 可选范围起点——前端日历据此标注每天的汇率，
+    first_day 之前的日期没有任何汇率记录、不可选。锁定价与备份快照按日合并。"""
     return {"days": settlement_svc.rate_dates(),
             "first_day": settlement_svc.first_rate_day(),
             "today": datetime.date.today().isoformat()}
+
+
+@router.get("/settlement/rate/status")
+def settlement_rate_status():
+    """9:30 锁价状态，供结算页进页弹窗判断。warn=true＝过了缓冲时刻（9:40）
+    当天仍未锁定——此时取价在用最近锁定价，弹一次提示、附手动重试按钮。"""
+    return fx_lock.status()
+
+
+@router.post("/settlement/rate/refresh")
+def settlement_rate_refresh():
+    """弹窗「重试」：当场拉一次并尝试锁定。当天已有锁定价则不动任何值（当天价不变）。"""
+    return fx_lock.refresh_once()
 
 
 class SettlementGenerateReq(BaseModel):

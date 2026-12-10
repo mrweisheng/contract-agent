@@ -161,6 +161,18 @@ def init():
             fetched_at TEXT,
             PRIMARY KEY(base, quote, day)
         )""")
+        # 结算单每日固定汇率（2026-12-09 她定稿）：每天 9:30 定时拉取锁定一个价，
+        # 当天上午下午结算都用它，不再随盘中变动；与 fx_daily（实时取价的按日沉淀，
+        # 备份数据）分开存、互不覆盖，只由锁价调度器（engine/fx_lock.py）写入。
+        c.execute("""CREATE TABLE IF NOT EXISTS fx_fixed (
+            base TEXT,
+            quote TEXT,
+            day TEXT,
+            rate REAL,
+            source TEXT,
+            fetched_at TEXT,
+            PRIMARY KEY(base, quote, day)
+        )""")
         # 小程序用户（微信一键登录 2026-11-20）：openid 唯一定户，手机号用于关联合同客户
         c.execute("""CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -342,6 +354,51 @@ def fx_daily_get_le(base: str, quote: str, day: str):
             (base, quote, day),
         ).fetchone()
         return dict(row) if row else None
+
+
+# ---- 每日固定汇率（fx_fixed）：只由锁价调度器写入，结算单取价优先读这里 ----
+
+
+def fx_fixed_put(base: str, quote: str, day: str, rate: float, source: str):
+    """当天锁定价 UPSERT。同日补拉成功不覆盖（当天值锁定，先到为准）——
+    覆盖只发生在调度器抢先写入坏值的极端场景，此处按「已有即不动」处理更稳。"""
+    with _lock, _conn() as c:
+        c.execute(
+            "INSERT INTO fx_fixed(base,quote,day,rate,source,fetched_at) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(base,quote,day) DO NOTHING",
+            (base, quote, day, rate, source, _now()),
+        )
+
+
+def fx_fixed_get_le(base: str, quote: str, day: str):
+    """≤指定日的最近一条锁定价（当天没锁到时沿用之前某天的）。无则 None。"""
+    with _conn() as c:
+        row = c.execute(
+            "SELECT day, rate, source, fetched_at FROM fx_fixed "
+            "WHERE base=? AND quote=? AND day<=? ORDER BY day DESC LIMIT 1",
+            (base, quote, day),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def fx_fixed_first_day(base: str, quote: str) -> str:
+    """现存最早一条锁定价的日期；无则空串。日历起点要兼顾这张表。"""
+    with _conn() as c:
+        row = c.execute(
+            "SELECT MIN(day) FROM fx_fixed WHERE base=? AND quote=?",
+            (base, quote),
+        ).fetchone()
+        return (row[0] or "") if row else ""
+
+
+def fx_fixed_map(base: str, quote: str) -> list:
+    """全部锁定价（升序）——日历标注时固定值优先于备份快照。"""
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT day, rate FROM fx_fixed WHERE base=? AND quote=? ORDER BY day",
+            (base, quote),
+        ).fetchall()
+        return [{"day": r["day"], "rate": r["rate"]} for r in rows]
 
 
 def reserve_no() -> str:
