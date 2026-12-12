@@ -230,11 +230,14 @@ def _stamp_para_before(date_para):
     return para
 
 
-def apply_company_seal(doc: _Doc, sealed: bool = True) -> bool:
+def apply_company_seal(doc: _Doc, sealed: bool = True, located=None) -> bool:
     """公司签字+公章合成进公司格，并把两格重建成统一签署骨架（各业务只保留
     自己的抬头文字与日期）——构图全业务一致，甲乙日期同一水平线。
     高才移民签署表为四列两行结构：签字/章合成一张图（章压签尾）插在公司名段后，
     整行随之下移，日期天然对齐。印信文件缺失或找不到签署格 → False，文档零改动。
+
+    located=调用方已定位好的 (公司格, 客户格)：locate 按当事人表里有无论据挑表，
+    空模板客户栏全是下划线会误中当事人表，这类场景由调用方自己定位后传入。
 
     sealed=False（工作台取消勾选「电子签章」）：骨架照常重建，只把公司格的签字图/
     章图换成同尺寸透明占位——版式与盖章版逐段一致，客户在小程序签名时的落位不变；
@@ -242,7 +245,8 @@ def apply_company_seal(doc: _Doc, sealed: bool = True) -> bool:
     assets = _assets()
     if not assets:
         return False
-    located = locate(doc)
+    if located is None:
+        located = locate(doc)
     if not located:
         return False
     comp, cli = located

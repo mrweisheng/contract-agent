@@ -146,6 +146,24 @@ try:
 except HE as ex:
     check(ex.status_code == 404, "印信端点路径穿越 → 404")
 
+# 7) 高才空模板：下载即带签字+章（2026-12-12 她令），与线上生成件签署区同源同构。
+#    关键坑：空模板当事人表客户栏全是下划线，seal.locate 会误中当事人表——
+#    空模板必须用 blank._locate_sign_table（日期+签署特征）定位。
+from engine.blank import build_blank_docx, _locate_sign_table
+doc_b = Document(io.BytesIO(build_blank_docx("immigration")))
+located_b = _locate_sign_table(doc_b)
+check(located_b is not None, "空模板定位到真签署表（当事人表不被误认）")
+comp_b, cli_b = located_b
+check(pics(comp_b) == 1 and pics(cli_b) == 0, f"空模板公司格 1 图客户格 0 图（{pics(comp_b)}/{pics(cli_b)}）")
+check(len(doc_b.inline_shapes) == 1, "空模板全文仅签署区 1 图")
+check("400000" not in "".join(p.text for p in doc_b.paragraphs), "空模板金额默认值已清空")
+# 签署区与生成件逐项同构：公司格段落文字序列 + 图片显示尺寸（cx/cy）
+comp_i2, _ = _locate_sign_table(Document(out_imm))
+check([p.text for p in comp_b.paragraphs] == [p.text for p in comp_i2.paragraphs],
+      "空模板公司格段落序列与生成件一致")
+ext = lambda c: [(int(e.get("cx")), int(e.get("cy"))) for e in c._tc.xpath(".//a:ext")]
+check(ext(comp_b) == ext(comp_i2), "空模板章图显示尺寸与生成件一致")
+
 print()
 print("总体:", "全部通过" if not FAIL else f"存在失败 {len(FAIL)} 项")
 sys.exit(1 if FAIL else 0)
