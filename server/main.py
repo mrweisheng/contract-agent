@@ -16,6 +16,7 @@ from api.my_api import router as my_router
 from api.forward_api import router as forward_router
 from api.receipts import router as receipts_router
 from api.materials_api import router as materials_router
+from api.external_api import router as external_router
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WEB_DIR = os.path.join(ROOT, "web")
@@ -54,6 +55,7 @@ app.include_router(my_router)
 app.include_router(forward_router)
 app.include_router(receipts_router)
 app.include_router(materials_router)
+app.include_router(external_router)
 store.init()
 fx_lock.start()   # 结算单每日固定汇率调度器：每天 9:30 锁价（engine/fx_lock.py），常驻线程
 
