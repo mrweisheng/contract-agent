@@ -8,7 +8,7 @@ import re
 import tempfile
 import traceback
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from typing import Optional, List
@@ -21,8 +21,8 @@ from engine.blank import build_blank_docx
 from engine.checker import check_rules, check_fingerprint, extract_contract_text
 from engine import writer as W
 from llm import client as llm
-from llm.prompts import (extract_messages, parse_payment_messages, review_messages,
-                         build_summary, settlement_struct_messages)
+from llm.prompts import (extract_messages, parse_payment_messages,
+                         settlement_struct_messages)
 from api import store
 from api import materials_api
 from api import forward_api
@@ -54,17 +54,6 @@ def _gen_filename(req_type: str, form: dict) -> str:
         path = os.path.join(store.OUT_DIR, f"{base}-{n}.docx")
         n += 1
     return os.path.basename(path)
-
-# LLM 复核确认项过滤：结论为「检查通过」的条目不作为警告展示（提示词已禁，此处兜底）
-NO_ISSUE_RE = re.compile(r"未发现.{0,8}(问题|异常|重复|缺失)")
-NEG_MARK_RE = re.compile(r"不一致|未|缺|存在|但|错误|异常|应|建议|需|问题")
-
-
-def _is_confirmation(iss: str) -> bool:
-    if NO_ISSUE_RE.search(iss):
-        return True
-    return bool(re.search(r"一致|正确|无误", iss)) and not NEG_MARK_RE.search(iss)
-
 
 # 解析 notes 噪音过滤：系统已自动处理的过程说明不算问题，不进提示/弹窗。
 # 噪音＝「与预设不符/不一致/不同」（自定义分期是设计内路径）＋「…一致」类正常确认（"不一致"除外）
@@ -240,73 +229,8 @@ class GenerateReq(BaseModel):
     seal: bool = True   # 电子签章（工作台勾选，默认勾）：False=生成的合同不带公司签字/公章
 
 
-def _review_context(doc, cfg) -> str:
-    """复核输入节选：双方信息表 + 费用表（含移民分期散文表）+ 付款条款区，
-    舍去模板固定段落（指纹已逐一比对，无需占用复核注意力）。"""
-    parts = []
-    t = W.find_table(doc, cfg["party_table_anchor"])
-    if t is not None:
-        parts.append("【合约双方】\n" + "\n".join(
-            " | ".join(c.text.strip() for c in row.cells) for row in t.rows))
-    t = W.find_table(doc, cfg["fee_table_anchor"])
-    if t is not None:
-        parts.append("【服务费用】\n" + "\n".join(
-            " | ".join(c.text.strip() for c in row.cells) for row in t.rows))
-    if isinstance(cfg.get("installment_table"), str):
-        # 落盘件用落盘态锚点（分期行改写后模板态锚点会失配）
-        t = W.find_table(doc, cfg.get("installment_table_out") or cfg["installment_table"])
-        if t is not None:
-            parts.append("【付款计划】\n" + "\n".join(
-                " | ".join(c.text.strip() for c in row.cells) for row in t.rows))
-    try:
-        s, e = W.section_range(doc, *cfg["payment_section"])
-        body = "\n".join(p.text.strip() for p in doc.paragraphs[s:e] if p.text.strip())
-        if body:
-            parts.append("【付款条款】\n" + body)
-    except ValueError:
-        pass
-    return "\n\n".join(parts)
-
-
-def _run_review(no: str, type_key: str, form: dict, payment: dict, out_path: str):
-    """后台 LLM 语义复核（软校验）：不阻塞生成主流程，结论写库供历史/轮询查询。
-    thinking=False + 节选输入：MiniMax-M3 思考与答案共享 max_tokens，思考长度
-    随机且耗尽即空输出重试，是原先耗时不可控的主因；复核属对照清单任务，
-    无思考模式的结论质量足够（原末次重试兜底即为无思考）。"""
-    try:
-        from docx import Document
-        cfg = get_type(type_key)
-        doc = Document(out_path)
-        text = _review_context(doc, cfg)
-        rv = llm.chat_json(review_messages(text, build_summary(type_key, form, payment)),
-                           max_tokens=1200, timeout=45, thinking=False)
-        issues = [f"LLM复核：{i}" for i in (rv.get("issues") or []) if not _is_confirmation(i)]
-        store.set_review(no, "pass" if not issues else "warn",
-                         json.dumps(issues, ensure_ascii=False))
-    except llm.LLMError as ex:
-        store.set_review(no, "skip", json.dumps([f"LLM复核未完成（不影响合同使用）：{ex}"],
-                                                ensure_ascii=False))
-    except Exception as ex:
-        traceback.print_exc()
-        store.set_review(no, "skip", json.dumps([f"复核异常（不影响合同使用）：{ex}"],
-                                                ensure_ascii=False))
-
-
-@router.get("/review/{no}")
-def get_review(no: str):
-    """前端轮询后台复核结论。review_status：''=排队中 pass/warn=有结论 skip=未复核。"""
-    rec = store.get_gen(no)
-    if not rec:
-        raise HTTPException(404, "记录不存在")
-    try:
-        issues = json.loads(rec.get("review_issues") or "[]")
-    except Exception:
-        issues = []
-    return {"no": no, "review_status": rec.get("review_status") or "", "issues": issues}
-
-
 @router.post("/generate")
-def generate(req: GenerateReq, background_tasks: BackgroundTasks):
+def generate(req: GenerateReq):
     cfg = get_type(req.type)
     form = req.form
     # 统一分期表 → 生成器付款 dict（服务端判定 模板预设/一次性/自定义，并校验分期合计=总费用）
@@ -362,10 +286,6 @@ def generate(req: GenerateReq, background_tasks: BackgroundTasks):
                       fh, ensure_ascii=False)
     except OSError:
         pass
-    # LLM 语义复核改后台异步：不阻塞生成主流程（原先同步等待 20~60 秒、最坏数分钟），
-    # 结论写 gens 表供历史与 /api/review/{no} 轮询查询；failed 单已被拦截下载，无需复核
-    if status == "ok":
-        background_tasks.add_task(_run_review, no, req.type, form, payment, out_path)
 
     return {
         "ok": not errors,
@@ -389,7 +309,7 @@ class PreviewReq(BaseModel):
 def preview(req: PreviewReq):
     """实时 1:1 预览：与正式生成走同一个 builder（draft=True），返回真实 docx 字节。
     所见即所得是架构性保证——预览与下载产物是同一渲染管线的输出。
-    隔离：不分配合同编号、不写 OUT_DIR、不落后端历史库、不跑 checker 与 LLM 复核。
+    隔离：不分配合同编号、不写 OUT_DIR、不落后端历史库、不跑 checker。
     录入不完整不报错：占位渲染并在 draft_issues 里列出；仅模板结构损坏才 422。"""
     if req.type not in TYPES:
         raise HTTPException(422, f"未知合同类型 {req.type}")
@@ -560,7 +480,6 @@ def list_contracts(date_from: str = "", date_to: str = "", client: str = "",
             "amount": brief["amount"],
             "key_facts": _contract_key_facts(r["type"], brief),
             "created_at": r["created_at"] or "",
-            "review_status": r.get("review_status") or "",
             # 在线/线下（2026-11-28）：unsynced=线下合同，synced=已进小程序管理员端
             "admin_sync_status": r.get("admin_sync_status") or "unsynced",
             "admin_synced_at": r.get("admin_synced_at") or "",

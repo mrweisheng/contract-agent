@@ -4,8 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # 华星智能合同生成系统
 
-按业务类型（卖车 / 现牌过户·高新 / 现牌过户·纳税 / 粤Z新办）生成客户合同 docx：选类型 → 填信息（支持自然语言，AI 回填）→ 确认付款计划 → 自动生成并三重核对 → 浏览器下载。
-**核心约束**：模板只读、排版零变化、固定内容锁定、付款表/条款确定式生成（不依赖 LLM 写条款文字）、LLM 仅做软复核与自然语言抽取。
+按业务类型（卖车 / 现牌过户·高新 / 现牌过户·纳税 / 粤Z新办）生成客户合同 docx：选类型 → 填信息（支持自然语言，AI 回填）→ 确认付款计划 → 自动生成并双重核对 → 浏览器下载。
+**核心约束**：模板只读、排版零变化、固定内容锁定、付款表/条款确定式生成（不依赖 LLM 写条款文字）、LLM 仅用于自然语言抽取（智能录入/付款解析/结算单），合同生成不经 LLM。
 
 完整使用说明见 `README.md`；Ubuntu + Nginx + HTTPS 部署见 `DEPLOY.md`；上线必做的访问控制与数据备份见 README 第六节与 DEPLOY.md 第七/十章。
 
@@ -55,7 +55,6 @@ python scripts/test_pipeline.py
             engine.builder.build_contract()  # 复制模板 → 程序级填表/改条款
             engine.checker.check_rules()     # 必填/残留空位/大写=数字/分期合计/币种唯一/编号
             engine.checker.check_fingerprint()  # 逐表逐段 vs 模板 diff
-            llm.review_messages()      # 软校验（失败不拦截，只 warning）
             store.confirm_no()         # ok/failed；崩了走 release_no
             mark_sealed / mark_unsealed  # 用印日志 or 未盖章标记（gens.unsealed）
        ─▶ /api/download/{no}            # format=pdf 时按 gens.unsealed 决定是否盖骑缝章
@@ -67,12 +66,12 @@ python scripts/test_pipeline.py
 - `api/store.py` —— SQLite 编号流水 + 生成历史；并发模型是 **进程内 Lock + `BEGIN IMMEDIATE` + 分配即 pending 占位**，编号永不回补（最大号+1）。崩溃残留 pending 由 `reserve_no` 启动时清扫（默认 15 分钟）。
 - `engine/types_config.py` —— **单一事实来源**。`TYPES` 字典同时承载前端表单结构（`groups`/`fee_fields`/`pay_preset`/`client_side`）与落盘引擎锚点（`party_table_anchor`/`fee_table_anchor`/`payment_section`/`fee_cell_style`）。**改字段/锚点只改这里**。
 - `engine/builder.py` —— 合同组装器。所有条款文字由模板句式生成，LLM 不参与落盘。`derive_payment()` 把付款输入归一为 `default` / `one_time` / `custom` 三模式；其他三个 `_*_mode` 函数执行对应改写。`_archive_existing()` 防静默覆盖。另含 **draft 预览模式**（`build_contract(draft=True)`：录入类问题不中断、占位渲染并汇总到 `draft_issues`，模板结构类问题仍抛 `ValueError`）与 `_fill_signature_dates()`（签署确认块双方日期，与顶部签署日期同源）。
-- `engine/checker.py` —— **两层硬校验**：`check_rules`（必填/残留空位/大写=数字/分期合计/币种唯一/编号格式，错了就 422/500）+ `check_fingerprint`（格式指纹，逐段逐表比对模板，**非修改点必须零差异**）。LLM 复核在 `api/routes.py` 里，是第三层软校验（失败不拦截）。
+- `engine/checker.py` —— **两层硬校验**：`check_rules`（必填/残留空位/大写=数字/分期合计/币种唯一/编号格式，错了就 422/500）+ `check_fingerprint`（格式指纹，逐段逐表比对模板，**非修改点必须零差异**）。合同生成只经这两层，不调用 LLM。
 - `engine/writer.py` —— docx 低层操作（按段落填空 / 改写条款段 / 删行 / 插列）；签名一律 `W.set_cell_text`、`W.fill_blanks_in_paragraph`、`W.rewrite_section`、`W.append_section_paras`、`W.is_valid_iso_date`。
 - `engine/car_extras.py` —— 卖车可选内容（附赠项 / 发动机质保）的**文字单一事实来源**：builder 落盘与 checker 校验共用同一推导函数，保证表单所见即合同所得。原则：客户信息没提到就完全不落盘（默认全关）；附赠项只记一行「附赠：…」；质保期限用户给的条件在前、默认（半年/3万公里）补后。
 - `engine/money.py` —— 数字 ↔ 大写 / 千分位 / 币种标签短语 / 金额清理。
 - `llm/client.py` —— MiniMax 中国版 OpenAI 兼容接口；抛 `LLMError`；默认 5~40s，慢属正常。
-- `llm/prompts.py` —— 三套提示词工厂：`extract_messages` / `parse_payment_messages` / `review_messages` + `build_summary`。
+- `llm/prompts.py` —— 提示词工厂：`extract_messages`（智能录入抽取）/ `parse_payment_messages`（付款解析）/ `settlement_struct_messages`（结算单结构化）。
 
 ### 前端（`web/`）
 - 纯静态单页：Vue 3 本地文件（`vendor/vue.global.prod.js`），**生产环境不需要 Node**。

@@ -94,7 +94,6 @@ const app = createApp({
       reqGen += 1;
       pendingCtrls.forEach(c => c.abort());
       pendingCtrls.clear();
-      stopReviewPoll();   // 切换类型：旧单的后台复核轮询作废（结论仍在历史里可查）
       extracting.value = false;
       parsing.value = false;
       generating.value = false;  // 切换类型作废在途生成：被 abort 的 generate 走 AbortError 提前 return，不会自复位，必须在这里复位
@@ -1041,10 +1040,8 @@ const app = createApp({
         });
         if (myGen !== reqGen) return;
         result.value = data;
-        // AI 语义复核已改后台异步：硬校验通过即返回可下载；复核结论轮询补显（见 pollReview）
         if (data.ok) {
-          toast(`合同 ${data.no} 生成完成，AI 复核后台进行中`, "ok", 3500);
-          pollReview(myGen, data.no);
+          toast(`合同 ${data.no} 生成完成`, "ok", 3500);
         } else {
           toast("生成完成，但核对未通过，请查看问题清单", "error", 4000);
           resultModal.value = true;
@@ -1053,41 +1050,6 @@ const app = createApp({
         if (e.name === "AbortError") return;
         toast(String(e.message || e), "error");
       } finally { if (myGen === reqGen) generating.value = false; }
-    }
-    /* 后台复核轮询：结论写库后补显（通过→安静提醒；有提示→过眼弹窗；跳过→不挡人） */
-    const reviewPending = ref(false);
-    let reviewTimer = null;
-    function stopReviewPoll() {
-      reviewPending.value = false;
-      clearTimeout(reviewTimer);
-    }
-    function pollReview(myGen, no, tries = 0) {
-      reviewPending.value = true;
-      clearTimeout(reviewTimer);
-      const tick = async () => {
-        if (myGen !== reqGen) return stopReviewPoll();   // 切换业务/重新生成：旧单轮询作废
-        try {
-          const r = await fetch(`/api/review/${no}`);
-          const d = await r.json();
-          if (d.review_status) {
-            reviewPending.value = false;
-            const issues = d.issues || [];
-            if (result.value?.no === no) result.value.warnings = issues;
-            if (d.review_status === "warn") {
-              toast(`AI 复核完成：${issues.length} 条提示`, "warn", 5000);
-              resultModal.value = true;
-            } else if (d.review_status === "pass") {
-              toast("AI 复核通过，未发现问题", "ok", 3000);
-            } else {
-              toast(issues[0] || "AI 复核未完成（不影响合同使用）", "warn", 4500);
-            }
-            return;
-          }
-        } catch { /* 网络抖动：下一轮再询 */ }
-        if (tries < 24) reviewTimer = setTimeout(() => pollReview(myGen, no, tries + 1), 5000);
-        else reviewPending.value = false;   // ~2 分钟无结论：放弃轮询，历史里仍可查
-      };
-      tick();
     }
     function saveAs(url, name) {
       const a = document.createElement("a");
@@ -1679,14 +1641,13 @@ const app = createApp({
       moreNo: "",   // 「⋯」低频操作菜单展开中的合同编号（卡片内联展开，规避 .ct-card overflow:hidden 裁切）
     });
     // 在线/线下是主视图（2026-11-28）：线下＝未同步合同（打印后现场签署）。
-    // 状态页签（全部/已签/待签/复核提醒）只在在线视图生效，线下视图单列展示。
+    // 状态页签（全部/已签/待签）只在在线视图生效，线下视图单列展示。
     const ctIsSynced = h => (h.admin_sync_status || "unsynced") === "synced";
     const ctItems = computed(() => ct.items.filter(h => {
       if (ct.channel === "offline" ? ctIsSynced(h) : !ctIsSynced(h)) return false;
       if (ct.channel === "online") {
         if (ct.status === "signed") return !!h.signed;
         if (ct.status === "wait") return !h.signed;
-        if (ct.status === "warn") return h.review_status === "warn";
       }
       return true;
     }));
@@ -1694,7 +1655,6 @@ const app = createApp({
       all: ct.items.length,
       signed: ct.items.filter(h => h.signed).length,
       wait: ct.items.filter(h => !h.signed).length,
-      warn: ct.items.filter(h => h.review_status === "warn").length,
     }));
     const ctChCounts = computed(() => {
       const online = ct.items.filter(ctIsSynced).length;
@@ -2158,7 +2118,7 @@ const app = createApp({
     }
     const CT_TABS = [
       { key: "all", label: "全部" }, { key: "signed", label: "已签署" },
-      { key: "wait", label: "待签署" }, { key: "warn", label: "复核提醒" },
+      { key: "wait", label: "待签署" },
     ];
     function ctWord(h) { saveAs(`/api/download/${h.no}`, h.filename); }
     function ctPdf(h) { downloadPdf(`/api/download/${h.no}?format=pdf`, pdfNameOf(h.filename)); }
@@ -2929,7 +2889,7 @@ const app = createApp({
       types, currencies, selected, form, aiFilled, nlText, extractNotes, warnNotes, payNotes, notesModal,
       checkGroup, ckRows, ckGroupEn, ckRowFacts, ckOn, ckToggle, ckFactClass, ckRowIssue, binaryCheck, ckOptions,
       promiseRows, onPromiseRow, addPromiseRow, delPromiseRow,
-      extracting, parsing, generating, result, resultModal, historyOpen, historyItems, elapsed, pipe, reviewPending,
+      extracting, parsing, generating, result, resultModal, historyOpen, historyItems, elapsed, pipe,
       cfg, currencyLabel, totalKey, total, payment, menu, isActive, paneKey,
       selectMenu, runExtract, addRow, delRow, resetPayRows, onAmount, paySum, payOk,
       missing, missingTotal, canGenerate, jumpMissing,
@@ -3108,7 +3068,7 @@ const app = createApp({
                      @error="h._sigErr = true"></span>
               <div class="c-sigmeta" :class="{ alone: h._sigErr }">
                 <b>{{ ctNickFallback(h) }}</b><span v-if="h.signer_phone"> · <span class="mono">{{ ctPhone(h.signer_phone) }}</span></span><br>
-                签署于 {{ ctShortTime(h.signed_at) }}<template v-if="h.review_status === 'warn'"> · <span class="c-rv warn">复核提醒</span></template><template v-else-if="h.review_status === 'pass'"> · <span class="c-rv ok">复核通过</span></template>
+                签署于 {{ ctShortTime(h.signed_at) }}
               </div>
             </div>
 
@@ -3166,7 +3126,6 @@ const app = createApp({
               <td class="dim ct-col-opt">{{ h.created_at }}</td>
               <td>
                 <span class="ct-tag" :class="h.signed ? 'sign' : 'wait'">{{ h.signed ? '已签' : '待签' }}</span>
-                <span v-if="h.review_status === 'warn'" class="ct-tag warn" title="AI 复核有提示">复核提醒</span>
               </td>
               <td>
                 <span class="ct-tag" :class="ctIsSynced(h) ? 'ok' : 'wait'">{{ ctIsSynced(h) ? '在线' : '线下' }}</span>
@@ -4179,7 +4138,6 @@ const app = createApp({
         <span class="gb-list" v-else-if="!payOk && payIssue">{{ payIssue.short }}</span>
         <span class="spacer"></span>
         <span v-if="generating" class="gb-timer">生成中 {{ elapsed.gen }}s</span>
-        <span v-else-if="reviewPending" class="gb-timer">AI 复核中…（不挡下载）</span>
         <button v-if="result && result.ok" class="btn gold" @click="download()">✓ 下载 Word</button>
         <button v-if="result && result.ok" class="btn ghost" :disabled="pdfBusy" @click="downloadPdfNow()">
           <span v-if="pdfBusy" class="spin"></span>{{ pdfBusy ? '生成中…' : '下载 PDF' }}</button>
@@ -4222,9 +4180,7 @@ const app = createApp({
                 <td>{{ h.type }}</td>
                 <td>{{ h.client || '—' }}</td>
                 <td class="dim">{{ h.created_at }}</td>
-                <td><span class="tag" :class="h.status === 'ok' ? 'ok' : 'bad'">{{ h.status === 'ok' ? '通过' : '失败' }}</span>
-                    <span v-if="h.review_status === 'warn'" class="tag warn" title="AI 复核有提示">复核提醒</span>
-                    <span v-else-if="h.review_status === 'pass'" class="tag ok" title="AI 复核通过">复核过</span></td>
+                <td><span class="tag" :class="h.status === 'ok' ? 'ok' : 'bad'">{{ h.status === 'ok' ? '通过' : '失败' }}</span></td>
                 <td><template v-if="h.status==='ok'"><button class="btn sm" @click="viewHistoryResult(h)">Word</button> <button class="btn sm ghost" :disabled="pdfBusy" @click="viewHistoryPdf(h)">{{ pdfBusy ? '…' : 'PDF' }}</button></template></td>
               </tr>
             </tbody>
@@ -4250,15 +4206,12 @@ const app = createApp({
       <div class="modal-card wide">
         <div class="modal-head">
           <h3>合同 {{ result.no }}</h3>
-          <span class="tag" :class="!result.ok ? 'bad' : (result.warnings || []).length ? 'warn' : (reviewPending ? 'warn' : 'ok')">
-            {{ !result.ok ? '核对未通过'
-              : (result.warnings || []).length ? 'AI 复核 · ' + result.warnings.length + ' 条提示'
-              : reviewPending ? '生成完成 · AI 复核中' : '核对与 AI 复核均通过' }}</span>
+          <span class="tag" :class="!result.ok ? 'bad' : 'ok'">
+            {{ !result.ok ? '核对未通过' : '核对通过' }}</span>
         </div>
         <div class="modal-body">
           <div v-for="(e, i) in result.errors || []" :key="'e'+i" class="note error">⚠ {{ e }}</div>
-          <div v-for="(w, i) in result.warnings || []" :key="'w'+i" class="note">⚠ {{ w }}</div>
-          <div v-if="result.ok && !(result.warnings||[]).length && !reviewPending" class="note good">全部规则与指纹核对通过，AI 复核亦未发现问题</div>
+          <div v-if="result.ok" class="note good">全部规则与指纹核对通过</div>
         </div>
         <div class="modal-foot">
           <button v-if="result.ok" class="btn primary" @click="download">下载合同 (.docx)</button>

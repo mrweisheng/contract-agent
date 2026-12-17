@@ -250,7 +250,6 @@ def _contract_detail(no: str, allow_sample: bool = False):
         "no": rec["no"], "type": rec["type"], "type_label": type_label,
         "client": rec["client"], "mode": rec["mode"], "currency": rec["currency"],
         "filename": rec["filename"], "created_at": rec["created_at"],
-        "review_status": rec.get("review_status") or "",
         "signed": bool(rec.get("signed_path")), "signed_at": rec.get("signed_at") or "",
         "admin_sync_status": rec.get("admin_sync_status") or "unsynced",
         "admin_synced_at": rec.get("admin_synced_at") or "",

@@ -36,7 +36,6 @@ from docx.oxml.ns import qn
 from engine.builder import build_contract
 from engine.checker import check_rules, check_fingerprint
 from api import routes, open_api
-from fastapi import BackgroundTasks
 
 FAIL = []
 def check(cond, msg):
@@ -172,8 +171,7 @@ rows = [routes.PayRow(label="订金", amount=100000, date="2026-11-20"),
         routes.PayRow(label="尾款", amount=400000, date="2026-12-20")]
 payment = routes.Payment(installments=rows)
 raw_pay = {"installments": [{"label": r.label, "amount": r.amount, "date": r.date, "event": ""} for r in rows]}
-r_un = routes.generate(routes.GenerateReq(type="car", form=dict(form_car), payment=payment, seal=False),
-                       BackgroundTasks())
+r_un = routes.generate(routes.GenerateReq(type="car", form=dict(form_car), payment=payment, seal=False))
 check(r_un.get("ok") is True, f"seal=False 生成成功（{r_un.get('errors') or ''}）")
 rec_un = store.get_gen(r_un["no"])
 check(rec_un["unsealed"] == 1 and rec_un["sealed_at"] == "",
@@ -181,8 +179,7 @@ check(rec_un["unsealed"] == 1 and rec_un["sealed_at"] == "",
 doc_un = Document(os.path.join(TMP, r_un["filename"]))
 comp_un, _ = seal_mod.locate(doc_un)
 check(solid_pics(comp_un._tc, doc_un.part) == 0, "落盘成品公司格无实体图")
-r_se = routes.generate(routes.GenerateReq(type="car", form=dict(form_car), payment=payment),
-                       BackgroundTasks())   # 不传开关＝老页面/旧调用方
+r_se = routes.generate(routes.GenerateReq(type="car", form=dict(form_car), payment=payment))  # 不传开关＝老页面/旧调用方
 check(r_se.get("ok") is True, "不传开关 生成成功")
 rec_se = store.get_gen(r_se["no"])
 check(rec_se["unsealed"] == 0 and rec_se["sealed_at"] != "", "不传开关：无未盖章标记、用印日志照记")

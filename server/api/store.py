@@ -62,7 +62,7 @@ def init():
             status TEXT,
             created_at TEXT
         )""")
-        # LLM 语义复核改为后台异步后，结果落库供历史/轮询查询（旧库增量迁移）
+        # review_status/review_issues：已废弃的 LLM 语义复核结论列，仅保留以兼容历史库数据，代码不再读写
         # signed_path/signed_at：客户在小程序手写签名回传后的已签版存档（对外查询接口 2026-11-18）
         # bound_at：签字即绑定登录用户的时间（我的合同 2026-11-23）
         for col in ("review_status", "review_issues", "signed_path", "signed_at", "sealed_at", "bound_at"):
@@ -463,12 +463,10 @@ def get_gen(no: str):
 
 
 def history(limit: int = 50):
-    """最近生成记录；pending 占位不对外展示。含后台复核结论（未出为空）。
-    示例合同不进工作台历史。"""
+    """最近生成记录；pending 占位不对外展示。示例合同不进工作台历史。"""
     with _conn() as c:
         rows = c.execute(
-            "SELECT no,type,client,mode,currency,filename,status,created_at,"
-            "review_status,review_issues FROM gens "
+            "SELECT no,type,client,mode,currency,filename,status,created_at FROM gens "
             "WHERE status IN ('ok','failed') AND COALESCE(is_sample,0)=0 "
             "ORDER BY id DESC LIMIT ?",
             (limit,),
@@ -510,7 +508,7 @@ def contracts_query(date_from: str = "", date_to: str = "", client: str = "",
     with _conn() as c:
         total = c.execute(f"SELECT COUNT(*) FROM gens WHERE {cond}", args).fetchone()[0]
         rows = c.execute(
-            "SELECT no,type,client,mode,currency,filename,created_at,review_status,"
+            "SELECT no,type,client,mode,currency,filename,created_at,"
             "signed_path,signed_at,signed_user_id,admin_sync_status,admin_synced_at,doc_submitted_at,"
             "forwarded_at,forward_last_at,forward_last_by,forward_count "
             "FROM gens WHERE " + cond +
@@ -538,13 +536,6 @@ def contracts_query(date_from: str = "", date_to: str = "", client: str = "",
                 r["signer_avatar_path"] = s.get("avatar_path") or ""
                 r["signer_avatar_ver"] = s.get("avatar_ver") or 0
         return total, items
-
-
-def set_review(no: str, review_status: str, review_issues: str):
-    """后台复核完成：落库结论（pass/warn/skip），供历史与前端轮询查询。"""
-    with _conn() as c:
-        c.execute("UPDATE gens SET review_status=?, review_issues=? WHERE no=?",
-                  (review_status, review_issues, no))
 
 
 def set_signed(no: str, signed_path: str):

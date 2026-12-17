@@ -27,7 +27,7 @@
 
 **两个必须提前知道的业务特性：**
 
-1. **LLM 响应慢是正常的**：AI 提取/复核一次调用通常 5~40 秒、偶尔 2 分钟以上。Nginx 默认 60 秒超时会报 504，第六章配置里已调大，**不要删**。
+1. **LLM 响应慢是正常的**：AI 提取/解析/结算单一次调用通常 5~40 秒、偶尔 2 分钟以上（合同生成本身不调用 LLM，即时完成）。Nginx 默认 60 秒超时会报 504，第六章配置里已调大，**不要删**。
 2. **合同编号按日期+当日流水生成**（如 `20260904` + `001`），服务器时区必须是**东八区**，否则北京时间凌晨 0~8 点生成的编号日期会算成前一天。第三章第 1 步会设置。
 
 ---
@@ -355,8 +355,8 @@ systemctl restart contract-agent
 
 | 现象 | 原因与处理 |
 |---|---|
-| 页面点「生成」约 60 秒后报 **504 Gateway Timeout** | Nginx 超时没调大或被改掉了。确认第六章配置中 `proxy_read_timeout 300s;` 存在后 `nginx -t && systemctl reload nginx` |
-| 生成等 1~2 分钟 | **正常**。AI 复核依赖大模型，界面上有「已等待 N 秒」提示；`journalctl -u contract-agent -f` 可看到 `[LLM] 调用开始/成功` 实时日志 |
+| 点「AI 提取」/结算单解析约 60 秒后报 **504 Gateway Timeout** | Nginx 超时没调大或被改掉了。确认第六章配置中 `proxy_read_timeout 300s;` 存在后 `nginx -t && systemctl reload nginx` |
+| AI 提取/结算单解析等 1~2 分钟 | **正常**。这些功能依赖大模型；`journalctl -u contract-agent -f` 可看到 `[LLM] 调用开始/成功` 实时日志。合同生成本身即时完成，不经 LLM |
 | 点「AI 提取」报 **502 LLM 抽取失败** | ① `.env` 的 API Key 无效或账户欠费（health 里 `key_set` 只能证明填了，不能证明有效）；② 服务器出站访问 `api.minimaxi.com` 被防火墙拦了：`curl -s https://api.minimaxi.com` 测试连通性 |
 | 服务起不来，日志报 `ModuleNotFoundError: No module named 'api'` | systemd 的 `WorkingDirectory` 不是 `/opt/contract-agent/server`，对照第五章修正 |
 | 日志报 Permission denied，涉及 `server/data` | 目录属主不对：`chown -R contract:contract /opt/contract-agent` |

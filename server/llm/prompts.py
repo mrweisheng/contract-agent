@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
-"""LLM 调用的提示词：字段提取 / 付款解析 / 语义复核。"""
+"""LLM 调用的提示词：字段提取 / 付款解析 / 结算单结构化。"""
 from engine.types_config import get_type, PORTS
-from engine import car_extras
 
 PORTS_TEXT = "、".join(PORTS)
 
@@ -135,84 +134,6 @@ def parse_payment_messages(type_key: str, currency: str, total: int, text: str, 
         '"notes": ["需用户核对的问题（无则空数组）"]}'
     )
     return [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
-
-
-def review_messages(contract_text: str, summary: str) -> list:
-    sys_p = (
-        "你是合同质检员。给你「客户业务约定摘要」和「合同关键内容节选」（双方信息、费用与付款部分），"
-        "检查合同是否准确反映约定。只检查以下两类问题："
-        "1) 【付款时点一致性】合同所载每一期的付款时点/条件是否与摘要「各期节点」及「客户原话」一致。"
-        "   表述形态不作要求：绝对日期、「签订合约后N个工作日内」等锚定签约日的相对表述、"
-        "   依赖未来事项的事件触发（如过户完成、取得批文、交付铁牌时）都是正常严谨的合同写法；"
-        "   仅当某期的时点/条件与摘要约定实质不同、或摘要明确有时点而合同缺失该期时点时才列为问题。"
-        "2) 【主体信息】摘要中的委托方/服务方名称等主体信息是否已正确填入合同。"
-        "金额的算术与格式由程序校验，不在检查范围；合同排版、措辞风格、条款完整性与模板固定段落均不评价。"
-        "issues 只列需要人工处理的缺陷，检查通过项严禁写入，全部无误时输出 pass=true 且 issues=[]。"
-        "输出严格 JSON：只输出一个 JSON 对象，形如 {\"pass\": true, \"issues\": []}；"
-        "禁止 markdown 代码块；issues 内的引用文字一律用中文引号「」，禁止使用英文双引号（会破坏 JSON）。"
-    )
-    user_p = (
-        f"【客户业务约定摘要】\n{summary}\n\n"
-        f"【合同关键内容节选】\n{contract_text}\n\n"
-        '输出格式：{"pass": true|false, "issues": ["问题描述1", ...]}（无问题时 issues 为空数组）'
-    )
-    return [{"role": "system", "content": sys_p}, {"role": "user", "content": user_p}]
-
-
-def build_summary(type_key: str, form: dict, payment: dict) -> str:
-    cfg = get_type(type_key)
-    parts = [f"业务类型：{cfg['label']}"]
-    for g in cfg["groups"]:
-        for f in g["fields"]:
-            v = form.get(f["key"])
-            if v:
-                parts.append(f"{f['label']}：{v}")
-    total = form.get("total_price") or form.get("total_fee")
-    parts.append(f"总金额：{total} {form.get('currency')}")
-    # 卖车附赠/质保写进合同（客户提到才有），摘要必须带上，否则复核会把它们当约定外内容
-    if type_key == "car":
-        gifts = car_extras.gift_lines(form)
-        if gifts:
-            parts.append("附赠（客户约定，逐条写入合同）：" + "；".join(g.rstrip("。") for g in gifts))
-        if car_extras.accident_free_on(form):
-            parts.append("车况承诺（客户约定，写入合同）：甲方陈述并保证车辆拥有合法完整所有权、"
-                         "无抵押/债权/留置权、无未处理罚款诉讼，且无水泡、无重大事故")
-        wparts = car_extras.warranty_parts(form)
-        if wparts:
-            parts.append(f"售后（客户约定）：发动机质保 {wparts[0]}或{wparts[1]}（以先到者为准），"
-                         f"发动机非人为损坏的机械故障由甲方负责保修；以乙方按保养手册定期保养、"
-                         f"故障时停用并通知甲方为前提；不当操作/改装/事故/疏忽保养/不可抗力导致的损坏不在范围内")
-    if form.get("exchange_fee") is not None:
-        xlabel = form.get("exchange_label") or "换车费用"
-        parts.append(f"{xlabel}：{form.get('exchange_fee')}（独立于服务总费用，另行列示，不计入总金额，分期合计也只针对服务总费用）")
-    mode = payment.get("mode")
-    if mode == "default":
-        if type_key == "car":
-            bd = payment.get("balance_date")
-            tail = f" 于 {bd} 或车辆完成过户登记当日" if bd else " 于车辆完成香港运输署过户登记手续当日"
-            parts.append(f"付款：订金 {payment.get('deposit_amount')}（{payment.get('deposit_date')}），尾款 {int(total) - int(payment.get('deposit_amount') or 0)}{tail}")
-        else:
-            line = f"付款：三期 {payment.get('pay1')}/{payment.get('pay2')}/{payment.get('pay3')}"
-            nodes = [f"{p['label']}：{p.get('event') or '签约当日（即签署日期）'}" for p in cfg.get("pay_preset") or []]
-            if nodes:
-                line += f"（各期节点：{'；'.join(nodes)}）"
-            parts.append(line)
-    elif mode == "one_time":
-        parts.append(f"付款：一次性付清（{payment.get('pay_date')} {payment.get('pay_event') or ''}）")
-    else:
-        rows = []
-        for x in payment.get("installments", []):
-            lab = (x.get("label") or "").strip()
-            item = f"第{x.get('seq')}期" + (f"（{lab}）" if lab else "") + f" {x.get('amount')}"
-            if x.get("trigger_date"):
-                item += f"，推算日期 {x.get('trigger_date')}"
-            if x.get("trigger"):
-                item += f"（{x.get('trigger')}）"
-            rows.append(item)
-        parts.append(f"付款：自定义分期 {'；'.join(rows)}")
-    if payment.get("source_text"):
-        parts.append(f"客户原话：{payment.get('source_text')}")
-    return "\n".join(str(x) for x in parts)
 
 
 def settlement_struct_messages(text: str) -> list:
