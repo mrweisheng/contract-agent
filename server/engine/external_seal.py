@@ -60,10 +60,13 @@ def extract_text_pdf(path: str, min_chars_per_page: int = 20) -> str:
     """pdf 全文本。整卷平均每页字符数过低 → 判扫描件（ScanLikePDF）。"""
     import pypdfium2 as pdfium
     pdf = pdfium.PdfDocument(path)
-    n = len(pdf)
-    pages = []
-    for i in range(n):
-        pages.append(pdf[i].get_textpage().get_text_range())
+    try:
+        n = len(pdf)
+        pages = []
+        for i in range(n):
+            pages.append(pdf[i].get_textpage().get_text_range())
+    finally:
+        pdf.close()
     total = sum(len(t) for t in pages)
     if total < min_chars_per_page * n:
         raise ScanLikePDF(f"未检测到文本层（扫描件）：{n} 页共 {total} 字符")
@@ -230,11 +233,7 @@ def stamp_docx(src_path: str, dst_path: str, adjust: dict = None) -> dict:
     Word 流式排版会自动撑开行/格，无空间取舍问题。adjust 预留给前端微调。"""
     from docx import Document
     from docx.shared import Inches
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "prod_seal", os.path.join(os.path.dirname(os.path.abspath(__file__)), "seal.py"))
-    seal = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(seal)
+    from engine import seal
 
     assets = seal._assets()
     if not assets:
@@ -252,7 +251,7 @@ def stamp_docx(src_path: str, dst_path: str, adjust: dict = None) -> dict:
     if placed is None:
         p = find_sign_para(doc)
         if p is None:
-            return {"ok": False, "error": "未能自动定位签署区，请在前端手动放置",
+            return {"ok": False, "error": "未能自动定位签署区（Word 文件暂不支持手动落点），请检查文件后人工处理",
                     "manual": True}
         placed = (p, 2.6)
     p_name, avail = placed
@@ -281,36 +280,39 @@ def find_sign_label_pdf(path: str, role: str = "unknown"):
     → {page_idx, label_bbox, line_y, side} 或 None。line_y 用像素横线检测。"""
     import pypdfium2 as pdfium
     pdf = pdfium.PdfDocument(path)
-    side_map = {"甲方": "left", "乙方": "right", "unknown": None}
-    want_side = side_map.get(role)
-    best = None
-    for pi in range(len(pdf)):
-        page = pdf[pi]
-        w = page.get_size()[0]
-        tp = page.get_textpage()
-        txt = tp.get_text_range()
-        for kw in SIGN_LABEL_PAT:
-            i = txt.find(kw)
-            while i >= 0:
-                b = tp.get_charbox(i)
-                left_side = b[0] < w / 2
-                score = 0
-                if want_side and (left_side == (want_side == "left")):
-                    score += 2                     # 角色匹配左右侧
-                if "盖章" in kw or "签章" in kw:
-                    score += 1                     # 我方盖章类标签优先于纯签名行
-                cand = {"page_idx": pi, "kw": kw, "bbox": b, "side": "left" if left_side else "right", "score": score}
-                if best is None or cand["score"] > best["score"]:
-                    best = cand
-                i = txt.find(kw, i + 1)
-    if best is None:
-        return None
-    page = pdf[best["page_idx"]]
-    line_y = _detect_line_y(page, best["bbox"])
-    best.pop("score")
-    best["line_y"] = line_y
-    best["page_w"], best["page_h"] = page.get_size()
-    return best
+    try:
+        side_map = {"甲方": "left", "乙方": "right", "unknown": None}
+        want_side = side_map.get(role)
+        best = None
+        for pi in range(len(pdf)):
+            page = pdf[pi]
+            w = page.get_size()[0]
+            tp = page.get_textpage()
+            txt = tp.get_text_range()
+            for kw in SIGN_LABEL_PAT:
+                i = txt.find(kw)
+                while i >= 0:
+                    b = tp.get_charbox(i)
+                    left_side = b[0] < w / 2
+                    score = 0
+                    if want_side and (left_side == (want_side == "left")):
+                        score += 2                 # 角色匹配左右侧
+                    if "盖章" in kw or "签章" in kw:
+                        score += 1                 # 我方盖章类标签优先于纯签名行
+                    cand = {"page_idx": pi, "kw": kw, "bbox": b, "side": "left" if left_side else "right", "score": score}
+                    if best is None or cand["score"] > best["score"]:
+                        best = cand
+                    i = txt.find(kw, i + 1)
+        if best is None:
+            return None
+        page = pdf[best["page_idx"]]
+        line_y = _detect_line_y(page, best["bbox"])
+        best.pop("score")
+        best["line_y"] = line_y
+        best["page_w"], best["page_h"] = page.get_size()
+        return best
+    finally:
+        pdf.close()
 
 
 def _detect_line_y(page, label_bbox, scan_span=(4, 80), min_frac=0.4):
@@ -334,6 +336,22 @@ def _detect_line_y(page, label_bbox, scan_span=(4, 80), min_frac=0.4):
     if best_y is None:
         return None
     return page.get_size()[1] - best_y / scale
+
+
+def manual_page_idx(path: str) -> int:
+    """手动落点默认页：取最后一个出现公司名的页面（签署页通常在后文），找不到用第 0 页。
+    analyze 预览与 apply 落章共用此函数，保证点选的坐标与落章页一致。"""
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument(path)
+    try:
+        idx = 0
+        for i in range(len(pdf)):
+            txt = pdf[i].get_textpage().get_text_range()
+            if COMPANY_FULL in txt or COMPANY_FULL_TC in txt:
+                idx = i
+        return idx
+    finally:
+        pdf.close()
 
 
 # ---------- 落章（pdf） ----------
@@ -362,7 +380,8 @@ def _overlap_area(a, boxes):
 def stamp_pdf(src_path: str, dst_path: str, adjust: dict = None) -> dict:
     """pdf 公司侧落签+章（reportlab 透明层 + pypdf 合并，与骑缝章同栈）。
     策略：签名图绝不压字（邻域滑动找零遮挡位）；章可骑线/压签尾/轻压正文。
-    adjust: {dx, dy} 前端手动微调偏移（pt）。"""
+    adjust: {dx, dy} 微调偏移（pt）；手动点选传 {pt: {x, y}}（y 为距页面顶部距离），
+      可选 page_idx；无 anchor 时按 manual_page_idx 取默认页。"""
     from pypdf import PdfReader, PdfWriter
     from reportlab.lib.utils import ImageReader
     from reportlab.pdfgen import canvas as rl_canvas
@@ -374,8 +393,9 @@ def stamp_pdf(src_path: str, dst_path: str, adjust: dict = None) -> dict:
     if not (os.path.exists(sign_p) and os.path.exists(seal_p)):
         return {"ok": False, "error": "印信文件缺失（seals/sign.png、seal.png）"}
 
-    anchor = (adjust or {}).get("anchor") or find_sign_label_pdf(src_path, (adjust or {}).get("role", "unknown"))
-    manual_pt = (adjust or {}).get("pt")
+    adjust = adjust or {}
+    anchor = adjust.get("anchor") or find_sign_label_pdf(src_path, adjust.get("role", "unknown"))
+    manual_pt = adjust.get("pt")
     if anchor is None and not manual_pt:
         return {"ok": False, "error": "未能自动定位签署区，请在前端手动放置", "manual": True}
 
@@ -389,15 +409,29 @@ def stamp_pdf(src_path: str, dst_path: str, adjust: dict = None) -> dict:
     lh = round(seal_img.size[1] * lw / seal_img.size[0])
     sh_pt, lh_pt = sh * 72 / dpi, lh * 72 / dpi
 
-    page = pdfium.PdfDocument(src_path)[anchor["page_idx"] if anchor else 0]
-    boxes = _char_boxes(page)
-    page_w = page.get_size()[0]
-    manual_pt = (adjust or {}).get("pt")
-    if manual_pt:                                # 前端手动点选：点击点=签左上，章按原型 gc 构图骑签尾
+    pdf_doc = pdfium.PdfDocument(src_path)
+    try:
+        try:
+            if anchor is not None:
+                page_idx = int(anchor.get("page_idx") or 0)
+            else:
+                page_idx = int(adjust.get("page_idx", manual_page_idx(src_path)))
+        except (TypeError, ValueError):
+            page_idx = manual_page_idx(src_path) if anchor is None else 0
+        page_idx = max(0, min(page_idx, len(pdf_doc) - 1))
+        page = pdf_doc[page_idx]
+        page_w, page_h = page.get_size()
+        boxes = _char_boxes(page)
+    finally:
+        pdf_doc.close()
+
+    if manual_pt:                                # 前端手动点选：点击点=签左上（y 从页面顶部量）
         sign_x = float(manual_pt["x"])
-        sign_y = float(manual_pt["y"])
-        seal_x = sign_x + 64
-        seal_y = sign_y - 40
+        sign_x = max(0.0, min(sign_x, max(0.0, page_w - (64.0 + SEAL_W_PT))))
+        sign_y = page_h - float(manual_pt["y"]) - sh_pt   # 转 reportlab 左下原点，贴上即不出版
+        sign_y = max(0.0, min(sign_y, max(0.0, page_h - lh_pt)))
+        seal_x = sign_x + 64.0
+        seal_y = sign_y                          # 章底与签底对齐（原型 gc：章顶高出签顶约 40pt）
     else:
         lb = anchor["bbox"]
         line_y = anchor.get("line_y")
@@ -422,11 +456,11 @@ def stamp_pdf(src_path: str, dst_path: str, adjust: dict = None) -> dict:
         seal_x = min(lb[2] + 160, page_w - SEAL_W_PT - 42)
         below = [b for b in boxes if b[1] < line_y - 2 and b[3] > line_y - 60]
         seal_y = (max(b[3] for b in below) + 2) if below else (line_y - lh_pt + 10)
-    dx, dy = (adjust or {}).get("dx", 0), (adjust or {}).get("dy", 0)
+    dx, dy = adjust.get("dx", 0), adjust.get("dy", 0)
     sign_x += dx; sign_y += dy; seal_x += dx; seal_y += dy
 
     buf = io.BytesIO()
-    c = rl_canvas.Canvas(buf, pagesize=(anchor["page_w"], anchor["page_h"]))
+    c = rl_canvas.Canvas(buf, pagesize=(page_w, page_h))
     for img, wpt, x, y in ((sign, SIGN_W_PT, sign_x, sign_y), (seal_img, SEAL_W_PT, seal_x, seal_y)):
         b = io.BytesIO(); img.save(b, "PNG"); b.seek(0)
         c.drawImage(ImageReader(b), x, y, width=wpt, height=round(img.size[1] * wpt / img.size[0]),
@@ -437,7 +471,7 @@ def stamp_pdf(src_path: str, dst_path: str, adjust: dict = None) -> dict:
     reader = PdfReader(src_path)
     writer = PdfWriter()
     for i, page_r in enumerate(reader.pages):
-        if i == anchor["page_idx"]:
+        if i == page_idx:
             page_r.merge_page(overlay)
         writer.add_page(page_r)
     out = io.BytesIO()

@@ -234,6 +234,7 @@ const app = createApp({
     function selectMenu(it) {
       if (isActive(it)) return;
       if (selected.type === "invoice" && it.key !== "invoice") invLeave();  // 離開收據頁：清空並釋放未存檔的號
+      if (selected.type === "ext_seal" && it.key !== "ext_seal") exReset(); // 離開外部蓋章頁：釋放預覽/下載 URL 並作廢在途請求
       cancelPending();
       selected.type = it.key; selected.port = it.port;
       result.value = null; extractNotes.value = []; warnNotes.value = [];
@@ -2206,47 +2207,99 @@ const app = createApp({
     const ex = reactive({ name: "", busy: false, res: null, previewUrl: "",
                           manualXY: null, applyBusy: false, doneName: "", downloadUrl: "", error: "" });
     let exFile = null;
+    let exSeq = 0;
     function exReset() {
+      exSeq++;
       ex.name = ""; ex.busy = false; ex.res = null; ex.previewUrl = "";
       ex.manualXY = null; ex.applyBusy = false; ex.doneName = ""; ex.error = "";
       if (ex.downloadUrl) URL.revokeObjectURL(ex.downloadUrl);
       ex.downloadUrl = ""; exFile = null;
+    }
+    function exMarkDocxAnchor(root) {              // docx 预览里找到预计落章区并描边
+      if (!root) return;
+      const NAME_RE = /华星资源开发有限公司|華星資源開發有限公司/;
+      const SIGN_RE = /签字|簽字|盖章|蓋章|签章|簽章|签署|簽署|授权代表|授權代表/;
+      let target = null;
+      const cells = root.querySelectorAll("td, th");
+      for (const c of cells) {
+        const t = c.textContent || "";
+        if (NAME_RE.test(t) && SIGN_RE.test(t) && /日期|日\s*期/.test(t)) { target = c; break; }
+      }
+      if (!target) {
+        for (const p of root.querySelectorAll("p")) {
+          const t = p.textContent || "";
+          if (NAME_RE.test(t) && SIGN_RE.test(t)) { target = p; break; }
+        }
+      }
+      if (!target) {
+        for (const c of cells) if (NAME_RE.test(c.textContent || "")) { target = c; break; }
+      }
+      if (!target) return;
+      target.style.outline = "2px dashed #16a34a";
+      target.style.outlineOffset = "4px";
+      target.title = "预计落章区（自动定位）";
     }
     async function exPick(ev) {
       const f = ev.target.files && ev.target.files[0];
       ev.target.value = "";
       if (!f) return;
       exReset();
-      ex.name = f.name; exFile = f; ex.busy = true;
+      ex.name = f.name;
+      if (!/\.(docx|pdf)$/i.test(f.name || "")) { ex.error = "仅支持 .docx / .pdf 文件"; return; }
+      exFile = f; ex.busy = true;
+      const mySeq = exSeq;
       try {
         const fd = new FormData(); fd.append("file", f);
         const r = await fetch("/api/ext-seal/analyze", { method: "POST", body: fd });
         const j = await r.json().catch(() => ({}));
+        if (mySeq !== exSeq) return;
         if (!r.ok) { ex.error = (j.detail && (j.detail.error || j.detail)) || `识别失败（${r.status}）`; return; }
-        if (j.verdict === "reject") { ex.error = j.error || "未命中我方任何信号，判定非我方合同"; return; }
+        if (j.verdict === "reject" || j.verdict === "reject-format") {
+          ex.error = j.error || "未命中我方任何信号，判定非我方合同"; return;
+        }
         if (j.verdict === "scan") { ex.error = j.error || "扫描件无法处理，请上传可编辑文件"; return; }
         if (j.verdict === "corrupt") { ex.error = j.error || "文件损坏或无法解析"; return; }
         ex.res = j;
         if (j.preview_png_b64) ex.previewUrl = "data:image/png;base64," + j.preview_png_b64;
         if (j.kind === "docx" && exFile) {         // docx：docx-preview 渲染原件预览
           await nextTick();
+          if (mySeq !== exSeq) return;
           const el = document.querySelector(".ext-docx");
           if (el) {
-            const buf = new Uint8Array(await exFile.arrayBuffer());
-            await window.docx.renderAsync(buf, el, null, { inWrapper: true, breakPages: true });
+            const host = document.createElement("div");
+            el.innerHTML = ""; el.appendChild(host);
+            try {
+              const buf = new Uint8Array(await exFile.arrayBuffer());
+              if (mySeq !== exSeq || !host.isConnected) { host.remove(); return; }
+              await window.docx.renderAsync(buf, host, null, { inWrapper: true, breakPages: true });
+              if (mySeq !== exSeq || !host.isConnected) { host.remove(); return; }
+              exMarkDocxAnchor(host);
+            } catch (re) {                         // 预览失败不挡确认：给出明确提示，仍可落章
+              if (mySeq !== exSeq || !host.isConnected) { host.remove(); return; }
+              host.innerHTML = "";
+              const d = document.createElement("div");
+              d.className = "ext-banner warn";
+              d.textContent = "预览渲染失败（仍可确认盖章）：" + re;
+              host.appendChild(d);
+            }
           }
         }
-      } catch (e) { ex.error = "网络错误：" + e; }
-      finally { ex.busy = false; }
+      } catch (e) {
+        if (mySeq !== exSeq) return;
+        ex.error = "网络错误：" + e;
+      } finally { if (mySeq === exSeq) ex.busy = false; }
     }
-    function exPt(ev) {                            // pdf 手动点选：预览点击 → pt 坐标（签左上）
-      if (!ex.previewUrl) return;
+    function exPt(ev) {                            // pdf 手动点选：仅定位失败时允许，点击点=签左上
+      if (!ex.previewUrl || !ex.res || !ex.res.anchor || ex.res.anchor.mode !== "manual") return;
       const img = ev.currentTarget.querySelector("img");
       if (!img) return;
       const r = img.getBoundingClientRect();
+      if (!r.width || !r.height) return;
       const ptW = ex.res.preview_pt || [595, 842];
-      ex.manualXY = { x: +(((ev.clientX - r.left) / r.width) * ptW[0]).toFixed(1),
-                      y: +(((ev.clientY - r.top) / r.height) * ptW[1]).toFixed(1) };
+      const px = Math.max(0, Math.min(r.width, ev.clientX - r.left));
+      const py = Math.max(0, Math.min(r.height, ev.clientY - r.top));
+      ex.manualXY = { x: +(px / r.width * ptW[0]).toFixed(1),
+                      y: +(py / r.height * ptW[1]).toFixed(1) };
     }
     function exHlStyle() {                         // 锚点框：按预览图实际比例换算百分比
       const a = ex.res && ex.res.anchor && ex.res.anchor.anchor;
@@ -2259,27 +2312,51 @@ const app = createApp({
         height: (76 / pt[1] * 100).toFixed(2) + "%",
       };
     }
+    function exManualStyle() {                     // 手动落点框：按点击坐标换算百分比
+      const xy = ex.manualXY;
+      const pt = (ex.res && ex.res.preview_pt) || [595, 842];
+      if (!xy) return { display: "none" };
+      const left = Math.max(0, xy.x - 8);
+      const top = Math.max(0, xy.y - 46);
+      const w = Math.min(200, Math.max(0, pt[0] - left));
+      const h = Math.min(78, Math.max(0, pt[1] - top));
+      return {
+        left: (left / pt[0] * 100).toFixed(2) + "%",
+        top: (top / pt[1] * 100).toFixed(2) + "%",
+        width: (w / pt[0] * 100).toFixed(2) + "%",
+        height: (h / pt[1] * 100).toFixed(2) + "%",
+      };
+    }
     async function exConfirm() {
       if (!ex.res || ex.applyBusy) return;
       ex.applyBusy = true; ex.error = "";
+      const mySeq = exSeq;
       try {
         const fd = new FormData(); fd.append("file", exFile);
         const adj = {};
-        if (ex.res.kind === "pdf" && ex.res.anchor && ex.res.anchor.anchor) adj.anchor = ex.res.anchor.anchor;
+        if (ex.res.kind === "pdf" && ex.res.anchor) {
+          if (ex.res.anchor.anchor) adj.anchor = ex.res.anchor.anchor;
+          if (ex.res.anchor.page_idx != null) adj.page_idx = ex.res.anchor.page_idx;
+        }
         if (ex.manualXY) adj.pt = ex.manualXY;
         fd.append("adjust", JSON.stringify(adj));
         const r = await fetch("/api/ext-seal/apply", { method: "POST", body: fd });
+        if (mySeq !== exSeq) return;
         if (!r.ok) {
           const j = await r.json().catch(() => ({}));
+          if (mySeq !== exSeq) return;
           ex.error = (j.detail && (j.detail.error || j.detail)) || `落章失败（${r.status}）`;
           return;
         }
         const blob = await r.blob();
+        if (mySeq !== exSeq) return;
         const m = ex.name.match(/\.(docx|pdf)$/i);
         ex.doneName = ex.name.replace(/\.(docx|pdf)$/i, "") + "-已盖章" + (m ? m[0] : "");
         ex.downloadUrl = URL.createObjectURL(blob);
-      } catch (e) { ex.error = "网络错误：" + e; }
-      finally { ex.applyBusy = false; }
+      } catch (e) {
+        if (mySeq !== exSeq) return;
+        ex.error = "网络错误：" + e;
+      } finally { if (mySeq === exSeq) ex.applyBusy = false; }
     }
     const stPlaceholder = `业务类型：现牌结算单
 群名：0908许兰坛深圳湾现牌粤ZLT27港
@@ -2921,7 +2998,7 @@ const app = createApp({
       dwReview, dwPickUpload, dwOnFile, dwSaveInfo, dwStText, dwStCls, dwFileInput,
       DW_RJ_TPLS, dwMarked, dwSel, dwPickPhoto, dwMarkStart, dwMarkTargetName, dwMarkConfirm,
       isUsers, isFullPage, um, umEmpty, umFetch, umReset, umInitial, umSetRole, umRevealOpenid,
-      isExtSeal, ex, exPick, exReset, exConfirm, exPt, exHlStyle,
+      isExtSeal, ex, exPick, exReset, exConfirm, exPt, exHlStyle, exManualStyle,
     };
   },
 
@@ -3276,14 +3353,14 @@ const app = createApp({
               <img :src="ex.previewUrl">
               <div v-if="ex.res.anchor.mode === 'auto'" class="hl-box"
                    :style="exHlStyle()">{{ ex.res.anchor.anchor && ex.res.anchor.anchor.line_y ? '自动定位 · 签署行 + 签名线' : '自动定位 · 签署行' }}</div>
-              <div v-if="ex.manualXY" class="hl-box manual">手动落点 · 可再点其他位置调整</div>
+              <div v-if="ex.manualXY" class="hl-box manual" :style="exManualStyle()">手动落点 · 可再点其他位置调整</div>
             </div>
             <div v-else-if="ex.res.kind === 'docx'" class="ext-docx"></div>
             <div class="ext-actions">
-              <span class="tiny">{{ ex.res.anchor.mode === 'manual' && ex.res.kind === 'pdf' ? '签署区未自动定位：在预览上点击落章位置后确认' : '' }}</span>
+              <span class="tiny">{{ ex.res.anchor.mode === 'manual' ? (ex.res.kind === 'docx' ? '该 Word 未能自动定位签署区，暂不支持手动落点，请调整文件后重试' : '签署区未自动定位：在预览上点击落章位置后确认') : '' }}</span>
               <span class="spacer"></span>
               <button class="btn ghost" @click="exReset">重新上传</button>
-              <button class="btn green" :disabled="ex.applyBusy || (ex.res.anchor.mode === 'manual' && ex.res.kind === 'pdf' && !ex.manualXY)"
+              <button class="btn green" :disabled="ex.applyBusy || (ex.res.anchor.mode === 'manual' && (ex.res.kind === 'docx' || !ex.manualXY))"
                       @click="exConfirm">{{ ex.applyBusy ? '盖章中…' : '确认盖章并下载' }}</button>
             </div>
           </div>

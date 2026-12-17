@@ -191,6 +191,126 @@ with open(p, "rb") as f:
     r = analyze_bytes(f.read(), "无签署区.docx")
 check(r["anchor"]["mode"] == "manual", f"无签署区 → manual（{r['anchor']}）")
 
+# ===== 手动落点路径（修复）：定位失败 PDF 也有预览/可落章/坐标不倒置 =====
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+try:
+    pdfmetrics.registerFont(TTFont("MSYH", r"C:\Windows\Fonts\msyh.ttc"))
+    mfont = "MSYH"
+except Exception:
+    mfont = "Helvetica"
+
+manual_p = os.path.join(TMP, "无签署标签.pdf")
+cm_pdf = Canvas(manual_p, pagesize=(595, 842))
+cm_pdf.setFont(mfont, 12)
+cm_pdf.drawString(56, 700, "服务协议")
+cm_pdf.drawString(56, 680, "服务方：华星资源开发有限公司")
+cm_pdf.drawString(56, 660, "电话：98702065")
+cm_pdf.save()
+with open(manual_p, "rb") as f:
+    manual_bytes = f.read()
+
+r = analyze_bytes(manual_bytes, "无签署标签.pdf")
+check(r.get("verdict") in ("ok", "weak"), f"manual pdf 识别放行（{r.get('verdict')}）")
+check(r["anchor"]["mode"] == "manual", "manual pdf 锚点 manual")
+check("preview_png_b64" in r and "preview_pt" in r, "manual pdf 也返回预览图+坐标")
+check(r["anchor"].get("page_idx") == 0, "manual pdf 默认预览页 idx=0")
+
+# y=120 是距页面顶部距离；脚本复位后落章应出现在页面上部（镜像 bug 会跑到下部）
+res_m = apply_bytes(manual_bytes, "无签署标签.pdf", {"pt": {"x": 100, "y": 120}, "page_idx": 0})
+check(not isinstance(res_m, dict) and res_m[0][:4] == b"%PDF", "manual pdf 落章不崩且返回 PDF bytes")
+check(res_m[1] == "无签署标签-已盖章.pdf", f"manual pdf 下载名（{res_m[1]}）")
+pdfium_t = __import__("pypdfium2")
+img_m = pdfium_t.PdfDocument(io.BytesIO(res_m[0]))[0].render(scale=1).to_pil().convert("RGB")
+pm = img_m.load()
+ys_m = [y for y in range(img_m.size[1]) for x in range(img_m.size[0])
+        if abs(pm[x, y][0] - pm[x, y][1]) > 18 or abs(pm[x, y][1] - pm[x, y][2]) > 18
+        or abs(pm[x, y][0] - pm[x, y][2]) > 18]
+check(bool(ys_m) and min(ys_m) < 300,
+      f"手动落点 y=120 落在页面上部（实际 min_y={min(ys_m) if ys_m else '无'}）")
+
+# 多页 PDF：manual 默认页取最后一个含公司名的页
+mp_p = os.path.join(TMP, "两页.pdf")
+cm_mp = Canvas(mp_p, pagesize=(595, 842))
+cm_mp.setFont(mfont, 12)
+cm_mp.drawString(56, 700, "第一页 华星资源开发有限公司 本页为客户资料说明与条款概览内容")
+cm_mp.showPage()
+cm_mp.setFont(mfont, 12)
+cm_mp.drawString(56, 700, "第二页 华星资源开发有限公司 本页为双方签署确认条款与日期填写区域")
+cm_mp.save()
+with open(mp_p, "rb") as f:
+    r2 = analyze_bytes(f.read(), "两页.pdf")
+check(r2["anchor"]["mode"] == "manual" and r2["anchor"].get("page_idx") == 1,
+      f"多页 manual 默认页=最后含公司名页（{r2['anchor'].get('page_idx')}）")
+
+# 多页落章：page_idx 指向第 2 页时只在第 2 页出现彩色印迹
+res_mp = apply_bytes(open(mp_p, "rb").read(), "两页.pdf",
+                     {"pt": {"x": 100, "y": 120}, "page_idx": 1})
+check(not isinstance(res_mp, dict), "多页 manual 落章成功")
+if not isinstance(res_mp, dict):
+    pdf_mp = pdfium_t.PdfDocument(io.BytesIO(res_mp[0]))
+    def _has_stamp(page_i):
+        im = pdf_mp[page_i].render(scale=1).to_pil().convert("RGB")
+        px = im.load()
+        return any(abs(px[x, y][0] - px[x, y][1]) > 18 or abs(px[x, y][1] - px[x, y][2]) > 18
+                   or abs(px[x, y][0] - px[x, y][2]) > 18
+                   for y in range(im.size[1]) for x in range(im.size[0]))
+    check(len(pdf_mp) == 2 and not _has_stamp(0) and _has_stamp(1),
+          "多页 manual 落章仅落在 page_idx=1")
+
+# docx 无签署区：apply 层返回 manual 错误（前端按钮禁用，不静默落错位置）
+with open(p, "rb") as f:
+    res_d = apply_bytes(f.read(), "无签署区.docx")
+check(isinstance(res_d, dict) and res_d.get("manual") is True, "无签署区 docx → apply 返回 manual 错误")
+
+# 非 docx/pdf（API 层返回结构，前端对应分支）
+rf = analyze_bytes(b"abc", "notes.txt")
+check(rf.get("verdict") == "reject-format" and "role" not in rf and "anchor" not in rf,
+      "API 非支持格式 → reject-format 且无 role/anchor")
+
+# HTTP 端点：超上限在读入处直接 413
+import asyncio
+import api.external_api as EXA
+from fastapi import HTTPException
+
+class _FakeUpload:
+    def __init__(self, data, name): self._data, self.filename = data, name
+    async def read(self, n=-1):
+        return self._data if n is None or n < 0 else self._data[:n]
+
+async def _cap_status(coro):
+    try:
+        await coro
+        return 200
+    except HTTPException as h:
+        return h.status_code
+
+old_cap = EXA.MAX_UPLOAD_BYTES
+try:
+    EXA.MAX_UPLOAD_BYTES = 16
+    st_a = asyncio.run(_cap_status(EXA.analyze_endpoint(_FakeUpload(b"x" * 17, "big.pdf"))))
+    st_b = asyncio.run(_cap_status(EXA.apply_endpoint(_FakeUpload(b"x" * 17, "big.pdf"), "")))
+finally:
+    EXA.MAX_UPLOAD_BYTES = old_cap
+check(st_a == 413 and st_b == 413, f"上传超限 → analyze/apply 均 413（实际 {st_a}/{st_b}）")
+
+# 临时文件：analyze/apply 正常路径结束后均清理输入与输出临时文件
+_tracked = []
+_orig_save = EXA._save_temp
+def _track_save(data, filename):
+    path = _orig_save(data, filename)
+    _tracked.append(path)
+    return path
+EXA._save_temp = _track_save
+try:
+    EXA.analyze_bytes(manual_bytes, "无签署标签.pdf")
+    EXA.apply_bytes(manual_bytes, "无签署标签.pdf", {"pt": {"x": 100, "y": 120}, "page_idx": 0})
+finally:
+    EXA._save_temp = _orig_save
+check(len(_tracked) == 2 and all(not os.path.exists(p) for p in _tracked)
+      and all(not os.path.exists(p + ".out.pdf") for p in _tracked),
+      "analyze/apply 临时文件已清理")
+
 print()
 print("总体:", "全部通过" if not FAIL else f"存在失败 {len(FAIL)} 项")
 sys.exit(1 if FAIL else 0)
